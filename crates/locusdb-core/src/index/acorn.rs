@@ -201,15 +201,28 @@ where
     let ef = ef_search.max(k);
     let selectivity = (allowed.len() as f64 / live_count.max(1) as f64).clamp(0.0001, 1.0);
 
-    // Bounded budgets that adapt to filter selectivity so low-selectivity
-    // queries maintain high recall without blowing up tail latency.
-    let max_evals = (ef.saturating_mul(acorn_cfg.eval_budget_multiplier))
-        .max(((ef as f64) * (1.5 / selectivity)).min(node_count as f64) as usize)
-        .min(node_count.max(1));
-    let max_bridges = acorn_cfg
-        .min_bridge_budget
-        .max(((ef as f64) * (2.0 / selectivity)).min(node_count as f64) as usize)
-        .min(node_count.max(1));
+    // Bounded budgets that adapt to filter selectivity.
+    // At high selectivity (>= 0.30) the matching subgraph is well-connected, so
+    // behave like normal HNSW traversal with generous eval budget and minimal 2-hop.
+    // At low selectivity, scale budgets up inversely to selectivity to preserve recall.
+    let max_evals = if selectivity >= 0.30 {
+        (ef.saturating_mul(acorn_cfg.eval_budget_multiplier))
+            .max(ef.saturating_mul(4))
+            .min(node_count.max(1))
+    } else {
+        (ef.saturating_mul(acorn_cfg.eval_budget_multiplier))
+            .max(((ef as f64) * (1.5 / selectivity)).min(node_count as f64) as usize)
+            .min(node_count.max(1))
+    };
+    let max_bridges = if selectivity >= 0.30 {
+        // High selectivity: 2-hop expansion is rarely needed; keep it tight.
+        acorn_cfg.min_bridge_budget.min(node_count.max(1))
+    } else {
+        acorn_cfg
+            .min_bridge_budget
+            .max(((ef as f64) * (2.0 / selectivity)).min(node_count as f64) as usize)
+            .min(node_count.max(1))
+    };
 
     let mut evaluated = visited_pool.acquire(node_count);
     let mut bridged = visited_pool.acquire(node_count);
@@ -278,17 +291,30 @@ where
             }
         }
 
-        // Pass 2 (ACORN-1 2-hop expansion): triggered when 1-hop match rate is low
-        // or the current node itself is non-matching.
+        // Pass 2 (ACORN-1 2-hop expansion): only expand through non-matching
+        // bridge nodes when 1-hop matching neighbors are sparse, or when the
+        // current node itself doesn't match the predicate (routing case).
+        // At high selectivity the matching subgraph is already well-connected,
+        // so avoid wasting work on 2-hop expansion.
         let curr_matches = allowed.contains(curr.id) && !tombstones.is_deleted(curr.id);
         let match_ratio = matching_1hop as f32 / neighbors.len() as f32;
-        let should_expand_2hop =
-            !curr_matches || results.len() < ef || match_ratio < acorn_cfg.one_hop_match_ratio;
+        let need_more = results.len() < ef;
+        let should_expand_2hop = if selectivity >= 0.30 {
+            (!curr_matches && need_more) || match_ratio < 0.25
+        } else {
+            !curr_matches || need_more || match_ratio < acorn_cfg.one_hop_match_ratio
+        };
 
         if should_expand_2hop && !deferred_bridges.is_empty() {
             for &bridge in &deferred_bridges {
                 if results.len() >= k && bridge_count >= max_bridges {
                     break;
+                }
+                // Core ACORN-1 optimization: only expand 2-hop through non-matching
+                // (or tombstoned) bridge nodes. Matching nodes were already evaluated.
+                let bridge_matches = allowed.contains(bridge) && !tombstones.is_deleted(bridge);
+                if bridge_matches {
+                    continue;
                 }
                 if !bridged.insert(bridge) {
                     continue;
@@ -371,4 +397,74 @@ where
     let mut sorted = drain_sorted_asc(results);
     sorted.truncate(k);
     sorted
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::HnswIndex;
+    use crate::simd::slab::AlignedVectorSlab;
+    use crate::traits::{VectorIndex, VectorStorage};
+    use crate::types::{HnswConfig, Metric};
+    use rand::rngs::StdRng;
+    use rand::{Rng, SeedableRng};
+
+    fn random_vec(rng: &mut StdRng, dim: usize) -> Vec<f32> {
+        (0..dim).map(|_| rng.gen_range(-1.0f32..1.0f32)).collect()
+    }
+
+    fn brute_force_topk(
+        storage: &AlignedVectorSlab,
+        query: &[f32],
+        allowed: &RoaringBitmap,
+        k: usize,
+    ) -> Vec<u32> {
+        let mut scored: Vec<(u32, f32)> = allowed
+            .iter()
+            .filter_map(|id| storage.approx_distance(id, query).map(|d| (id, d)))
+            .collect();
+        scored.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+        scored.truncate(k);
+        scored.into_iter().map(|(id, _)| id).collect()
+    }
+
+    #[test]
+    fn acorn_high_selectivity_50pct_recall() {
+        let dim = 64usize;
+        let n = 2000u32;
+        let mut rng = StdRng::seed_from_u64(42);
+        let mut slab = AlignedVectorSlab::new(dim, Metric::L2, n as usize).unwrap();
+        let mut index = HnswIndex::new(HnswConfig {
+            m: 16,
+            ef_construction: 100,
+            ef_search: 64,
+        })
+        .unwrap();
+        for i in 0..n {
+            let v = random_vec(&mut rng, dim);
+            slab.insert(&v).unwrap();
+            index.insert(i, &v, &slab).unwrap();
+        }
+
+        // 50% selectivity bitmap
+        let mut allowed = RoaringBitmap::new();
+        for i in 0..n {
+            if i % 2 == 0 {
+                allowed.insert(i);
+            }
+        }
+
+        let k = 10usize;
+        let mut recall_sum = 0.0f32;
+        let queries = 50usize;
+        for qi in 0..queries {
+            let q = random_vec(&mut StdRng::seed_from_u64(1000 + qi as u64), dim);
+            let truth = brute_force_topk(&slab, &q, &allowed, k);
+            let got = index.search_filtered(&q, k, 64, &allowed, &slab).unwrap();
+            let got_ids: Vec<u32> = got.into_iter().map(|(id, _)| id).collect();
+            let hit = got_ids.iter().filter(|id| truth.contains(id)).count();
+            recall_sum += hit as f32 / k as f32;
+        }
+        let recall = recall_sum / queries as f32;
+        assert!(recall >= 0.90, "50% selectivity recall too low: {}", recall);
+    }
 }

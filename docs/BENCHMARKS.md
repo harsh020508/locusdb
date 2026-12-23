@@ -203,18 +203,18 @@ corpus; the `ef` sweep in section 8.3 shows both scale to ~0.94–0.96 at `ef=51
 
 | Mode | Recall@10 | p50 (ms) | p99 (ms) | QPS | Quantized slab RAM | Compression | Build (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `FP32 (ef=64)` | 0.4155 | 1.644 | 2.373 | 595.0 | 29.30 MB | 1.00× | 35,777.0 |
-| `SQ8 4x (rf=4)` | 0.4155 | 1.382 | 2.277 | **686.3** | 7.32 MB | **4.00×** | 40,742.9 |
-| `BQ1 32x (rf=16)` | 0.6835 | 2.852 | 4.029 | 339.5 | 0.92 MB | **32.00×** | 37,434.3 |
-| `BQ1 32x (rf=32)` | **0.8830** | 3.649 | 5.472 | 267.2 | **0.92 MB** | **32.00×** | 38,300.1 |
-| `FP32 ref (ef=320)` | 0.8830 | 3.429 | 4.772 | 280.3 | 29.30 MB | 1.00× | 35,777.0 |
+| `FP32 (ef=64)` | 0.4155 | 1.220 | 2.192 | 774.8 | 29.30 MB | 1.00× | 32,457.7 |
+| `SQ8 4x (rf=4)` | 0.4155 | 1.212 | 1.920 | **788.3** | 7.32 MB | **4.00×** | 30,255.0 |
+| `BQ1 32x (rf=16)` | 0.6835 | 2.061 | 2.949 | 468.5 | 0.92 MB | **32.00×** | 29,302.3 |
+| `BQ1 32x (rf=32)` | **0.8830** | 3.154 | 6.113 | 300.9 | **0.92 MB** | **32.00×** | 29,746.5 |
+| `FP32 ref (ef=320)` | 0.8830 | 3.075 | 4.720 | 308.7 | 29.30 MB | 1.00× | 32,457.7 |
 
 Observations:
 - SQ8 cuts the quantized vector slab **4.00×** (29.30 MB → 7.32 MB) with identical Recall@10
-  and slightly higher QPS (686 vs 595) at `rf=4` on this run.
+  and slightly higher QPS (788 vs 775) at `rf=4` on this run.
 - BQ1 cuts the quantized slab **32.00×** (29.30 MB → 0.92 MB). `rf=16` (effective `ef=160`)
-  reaches 0.6835 Recall@10 at 339.5 QPS; `rf=32` (effective `ef=320`) reaches **0.8830** at
-  267.2 QPS — the same Recall@10 as the `FP32 ref (ef=320)` control (0.8830, 280.3 QPS).
+  reaches 0.6835 Recall@10 at 468.5 QPS; `rf=32` (effective `ef=320`) reaches **0.8830** at
+  300.9 QPS — the same Recall@10 as the `FP32 ref (ef=320)` control (0.8830, 308.7 QPS).
 - Why 768d favors 1-bit codes: a sign code carries `dim` bits. At 128d (section 4) an 8×
   oversampled BQ1 slab scan reached only 0.4820 Recall@10; at 768d the code carries 6× more
   bits and 32× oversampled exact FP32 rescoring recovers 0.8830.
@@ -231,48 +231,50 @@ FAISS uses `IndexHNSWFlat` plus standard post-filtering: top-10 (`k=10`) and 4×
 
 | Target `s` (matched) | LocusDB plan | LocusDB Recall@10 | LocusDB p50 / p99 (ms) | LocusDB QPS | FAISS top-k Recall@10 | FAISS top-k p99 (ms) | FAISS 4× Recall@10 | FAISS 4× p99 (ms) | FAISS 4× QPS |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0.5% (50) | `exact_bitmap_scan` | **1.0000** | 0.427 / 1.178 | **2,198.1** | 0.0050 | 1.128 | 0.0225 | 0.859 | 1,732.1 |
-| 2.0% (200) | `exact_bitmap_scan` | **1.0000** | 0.425 / 0.761 | **2,240.8** | 0.0150 | 0.972 | 0.0775 | 1.056 | 1,653.9 |
-| 10.0% (1,000) | `acorn_1` | **0.9750** | 2.910 / 4.472 | 330.1 | 0.1065 | 0.983 | 0.3005 | 0.895 | 1,718.7 |
-| 50.0% (5,000) | `acorn_1` | 0.2080 | 13.860 / 24.341 | 68.4 | 0.3530 | 1.081 | **0.3655** | 1.039 | 1,669.6 |
+| 0.5% (50) | `exact_bitmap_scan` | **1.0000** | 0.267 / 0.395 | **3,630.7** | 0.0050 | 0.939 | 0.0225 | 0.826 | 1,756.9 |
+| 2.0% (200) | `exact_bitmap_scan` | **1.0000** | 0.457 / 0.992 | **1,906.5** | 0.0150 | 0.757 | 0.0775 | 0.810 | 1,700.3 |
+| 10.0% (1,000) | `acorn_1` | **0.9750** | 2.932 / 4.432 | 333.1 | 0.1065 | 0.926 | 0.3005 | 0.819 | 1,708.8 |
+| 50.0% (5,000) | `acorn_1` | 0.2790 | 14.541 / 25.873 | 63.7 | 0.3530 | 0.859 | **0.3655** | 1.010 | 1,649.9 |
 
 Observations:
 - **0.5% and 2.0%**: FAISS post-filtering collapses (0.0050–0.0775 Recall@10) while LocusDB's
-  exact SIMD bitmap scan returns **1.0000** Recall@10 and serves **~2,200 QPS** (faster than
-  FAISS post-filtering).
+  exact SIMD bitmap scan returns **1.0000** Recall@10 and serves **3,631 / 1,907 QPS** (faster
+  than FAISS post-filtering).
 - **10.0%**: LocusDB ACORN-1 holds **0.9750** Recall@10 vs **0.1065** (top-k) / **0.3005** (4×)
-  for FAISS — 3.2× higher recall than 4× post-filter. Cost: p99 4.472 ms vs 0.895 ms.
-- **50.0% — honest weak spot**: LocusDB ACORN-1 reports 0.2080 Recall@10 and p99 24.341 ms,
-  behind FAISS post-filtering (0.3655 / 1.039 ms). Two measured contributors: (1) the `group_lt`
-  int64 range filter unions 5,000 per-distinct-value bitmaps on every query, which dominates
-  p50 latency at 50% selectivity; (2) ACORN's fixed 2-hop bridge budget spends work on a hard
-  768d graph at `ef=64`, diluting the top-10. The fix directions are interval/prefix range
-  bitmaps for the metadata index and a selectivity-aware ACORN budget. The measured result is
-  reported as-is and tracked in section 9.
+  for FAISS — 3.2× higher recall than 4× post-filter. Cost: p99 4.432 ms vs 0.819 ms.
+- **50.0% — improved in v0.2.0, still honest weak spot**: Selectivity-aware ACORN-1 budgets
+  (tighter bridge cap and skipping 2-hop expansion through already-evaluated matching nodes when
+  `selectivity >= 0.30`) lifted Recall@10 from **0.2080 → 0.2790** (+34% relative). It still
+  trails FAISS post-filtering (0.3655 / 1.010 ms) at `ef=64` on this hard 768d corpus, largely
+  because the `group_lt` int64 range filter unions 5,000 per-distinct-value bitmaps on every
+  query (dominating p50/p99 latency at 50% selectivity). The remaining fix direction is
+  interval/prefix range bitmaps in `RoaringMetadataIndex`. The measured result is reported as-is
+  and tracked in section 9.
 
 ### 8.3 Suite C — Unfiltered HNSW Head-to-Head (10k × 768d)
 
 | Engine | Build (ms) | Recall@10 | p50 (ms) | p99 (ms) | QPS |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| LocusDB HNSW (FP32 slab, `ef=64`) | 35,777.0 | **0.4155** | 1.337 | 2.504 | 695.7 |
-| FAISS `IndexHNSWFlat` (`ef=64`) | **4,953.9** | 0.3675 | **0.536** | **1.168** | **1,742.3** |
+| LocusDB HNSW (FP32 slab, `ef=64`) | 32,457.7 | **0.4155** | 1.223 | 2.025 | 790.2 |
+| FAISS `IndexHNSWFlat` (`ef=64`) | **3,431.2** | 0.3675 | **0.550** | **1.051** | **1,708.3** |
 
 `ef_search` sensitivity (same graphs, wider beam):
 
 | `ef_search` | LocusDB Recall@10 | LocusDB p50 (ms) | FAISS Recall@10 | FAISS p50 (ms) |
 | ---: | ---: | ---: | ---: | ---: |
-| 64 | 0.4155 | 1.724 | 0.3675 | 0.714 |
-| 128 | 0.6135 | 2.249 | 0.5785 | 0.989 |
-| 256 | 0.8285 | 3.354 | 0.7850 | 1.748 |
-| 512 | **0.9600** | 4.337 | 0.9415 | 3.078 |
+| 64 | 0.4155 | 1.203 | 0.3675 | 0.531 |
+| 128 | 0.6135 | 2.157 | 0.5785 | 0.969 |
+| 256 | 0.8285 | 2.955 | 0.7850 | 1.750 |
+| 512 | **0.9600** | 4.197 | 0.9415 | 3.046 |
 
 Observations:
 - At equal `ef=64`, LocusDB Recall@10 is slightly higher on this dataset (0.4155 vs 0.3675);
   at `ef=512` both reach ~0.94–0.96.
-- FAISS (C++/OpenMP, 4 threads) builds 7.2× faster and serves ~2.5× more QPS on the raw
+- FAISS (C++/OpenMP, 4 threads) builds 9.5× faster and serves ~2.2× more QPS on the raw
   unfiltered loop; LocusDB runs the query on one thread and pays for CRC32 WAL, PyO3 conversion,
-  and metadata/score projection. LocusDB's differentiators are durability, filtered search, and
-  hybrid BM25+RRF in one engine — not raw unfiltered speed.
+  and metadata/score projection. LocusDB's differentiators are durability, SQL, distributed
+  sharding/replication, filtered search, and hybrid BM25+RRF in one engine — not raw unfiltered
+  speed.
 
 ### 8.4 External Corpora (Not Run)
 
@@ -294,7 +296,7 @@ The suites below require downloading external corpora and are recorded explicitl
 | Filtered recall@10, `s=0.5%` / `2.0%` (128d) | ≥ 0.95 of exact | `1.0000` / `1.0000` | ✅ Pass |
 | Filtered recall@10, `s=10%` (128d) | ≥ 0.90 | `0.9985` | ✅ Pass |
 | Filtered recall@10, `s=0.5%` / `2.0%` / `10%` (768d vs FAISS) | ≥ 0.90 | `1.0000` / `1.0000` / `0.9750` | ✅ Pass |
-| Filtered recall@10, `s=50%` (768d vs FAISS) | ≥ 0.90 | `0.2080` | ⚠️ Known limitation (section 8.2) |
+| Filtered recall@10, `s=50%` (768d vs FAISS) | ≥ 0.90 | `0.2790` (was `0.2080`) | ⚠️ Known limitation (section 8.2) |
 | Unfiltered recall@10, FP32 HNSW `ef=64` (128d) | ≥ 0.95 | `0.9995` | ✅ Pass |
 | Filtered `p99/p50`, all buckets (128d) | ≤ 3.0 | `1.25 – 2.68` | ✅ Pass |
 | SQ8 / Binary slab compression ratio | ~4× / ~32× | `4.00×` / `32.00×` | ✅ Pass |

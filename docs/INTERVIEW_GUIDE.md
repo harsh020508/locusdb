@@ -13,14 +13,15 @@ future work.
 
 ### 30-Second Recruiter Pitch
 
-> I built **LocusDB**, a concurrent vector and hybrid search database written from scratch in
-> Rust, with a PyO3 Python SDK and an Axum HTTP + Tonic gRPC server. It solves two real
-> production bottlenecks: **filtered ANN recall collapse**—holding **1.0000 Recall@10** at
-> 0.5%–2% selectivity and **0.9750** at 10% on 10k × 768d vectors where FAISS 4× post-filtering
+> I built **LocusDB**, a concurrent, distributed vector and hybrid search database written from
+> scratch in Rust, with a PyO3 Python SDK, an Axum HTTP + Tonic gRPC server, a hand-written
+> pgvector-style SQL engine, and a sharded cluster layer. It solves two core production
+> bottlenecks: **filtered ANN recall collapse**—holding **1.0000 Recall@10** at 0.5%–2%
+> selectivity and **0.9750** at 10% on 10k × 768d vectors where FAISS 4× post-filtering
 > collapses to **0.0225–0.3005**—and **memory/latency efficiency**, with AVX2+FMA SIMD kernels
 > (**4.37× faster** than scalar at 768d) and SQ8/1-bit quantization slabs (**4× and 32×**
-> compression), backed by a CRC32-framed WAL that recovered **6,000 / 6,000** records with
-> **0 data loss** after a 256-byte torn tail.
+> compression), backed by a CRC32-framed WAL, consistent-hash sharding, and LSN-ordered
+> primary-replica streaming.
 
 ### 3-Minute Hiring Manager Deep-Dive Script
 
@@ -39,7 +40,7 @@ future work.
    `RoaringBitmap` (`RoaringMetadataIndex`). `AdaptivePlanner` computes exact selectivity
    `s = |F| / N`. Below **5%** (or `|F| <= max(4 * top_k, 256)`), it skips the graph entirely
    and runs `BruteForceIndex::scan_bitmap` with SIMD kernels for guaranteed **1.0000 Recall@10**
-   (`0.006 ms` p99 at 0.5% on 128d; `1.178 ms` p99 / `2,198 QPS` on 768d). Above 5%, it runs
+   (`0.006 ms` p99 at 0.5% on 128d; `0.395 ms` p99 / `3,631 QPS` on 768d). Above 5%, it runs
    ACORN-1 predicate-aware 2-hop traversal (`search_layer0_acorn`) with epoch-stamped
    `VisitedPool` trackers (`O(1)` reset). Against FAISS `IndexHNSWFlat` 4× post-filtering on
    10k × 768d, Recall@10 jumps from **0.0225 → 1.0000** (0.5%), **0.0775 → 1.0000** (2%), and
@@ -53,15 +54,18 @@ future work.
    truncation and atomic snapshot manifest swaps (including a Windows rollback-safe `.bak`
    swap). Concurrency uses `parking_lot::RwLock` MRSW with 256-record batch chunking + `rayon`
    pre-normalization, Tokio `spawn_blocking` isolation in the server, and PyO3 `py.allow_threads()`
-   GIL release in Python.
+   GIL release in Python. In `v0.2.0`, I also added a zero-dependency pgvector-style SQL engine
+   (`locusdb-core/src/sql/`, `POST /v1/sql`, `db.sql()`) and a distributed cluster crate
+   (`locusdb-cluster/`) with Jump Consistent Hash + 128-vnode Hash Ring sharding, LSN-ordered
+   WAL streaming replication (`wait_for_lsn`), global scatter-gather hybrid fusion, and failover.
 5. **Honest Trade-Offs & Next Steps (25s):** I also benchmarked against FAISS honestly and
-   documented where LocusDB trails: FAISS is faster on raw unfiltered HNSW (`1,742` vs `696 QPS`,
-   build `5.0 s` vs `35.8 s` on 10k × 768d), and at **50%** selectivity on 768d with a `group_lt`
-   range filter, LocusDB trails (`0.2080` vs `0.3655`, p99 `24.3 ms`) because `RoaringMetadataIndex`
-   unions per-distinct-value bitmaps on range queries and ACORN's budget dilutes the hard 768d
-   graph. Next steps are prefix/interval range bitmaps, true quantized HNSW traversal (today
-   `Collection` keeps quantized slabs for stats while traversing `fp32_slab`), and disk/sharded
-   scale-out.
+   documented where LocusDB trails: FAISS is faster on raw unfiltered HNSW (`1,708` vs `790 QPS`,
+   build `3.4 s` vs `32.5 s` on 10k × 768d), and at **50%** selectivity on 768d with a `group_lt`
+   range filter, selectivity-aware ACORN-1 budgets lifted Recall@10 from `0.2080 → 0.2790`
+   (+34% relative), though it still trails FAISS (`0.3655`, p99 `25.9 ms`) because
+   `RoaringMetadataIndex` unions per-distinct-value bitmaps on range queries. Next steps are
+   prefix/interval range bitmaps, true quantized HNSW traversal (today `Collection` keeps
+   quantized slabs for stats while traversing `fp32_slab`), and Raft metadata consensus.
 
 ---
 
@@ -86,14 +90,24 @@ future work.
 | Compaction & crash recovery | [`crates/locusdb-core/src/storage/compact.rs`](../crates/locusdb-core/src/storage/compact.rs) | `recover_state`, `compact_records`, `compact_and_checkpoint`, `compact_from_snapshot` |
 | Okapi BM25 text index | [`crates/locusdb-core/src/text/bm25.rs`](../crates/locusdb-core/src/text/bm25.rs) | `Bm25Index` (`k1=1.2, b=0.75`), `avgdl`, `idf`, `term_score`, `TextIndex::search` |
 | Hybrid fusion (RRF + Linear) | [`crates/locusdb-core/src/text/fusion.rs`](../crates/locusdb-core/src/text/fusion.rs) | `fuse_results`, `rrf_fusion`, `linear_fusion` |
-| Axum HTTP server | [`crates/locusdb-server/src/http.rs`](../crates/locusdb-server/src/http.rs) | `build_router`, `spawn_blocking` handlers (`/health`, `/metrics`, `/v1/collections`, `/v1/collections/:name/search`, `/points/batch`, `/points/:id`, `/stats`, `/compact`) |
+| Axum HTTP server | [`crates/locusdb-server/src/http.rs`](../crates/locusdb-server/src/http.rs) | `build_router`, `spawn_blocking` handlers (`/health`, `/metrics`, `/v1/sql`, `/v1/collections`, `/v1/collections/:name/search`, `/points/batch`, `/points/:id`, `/stats`, `/compact`) |
 | Tonic gRPC server | [`crates/locusdb-server/src/grpc.rs`](../crates/locusdb-server/src/grpc.rs) | `SERVICE_NAME` (`locusdb.LocusDbService`), hand-derived `prost::Message` structs (no `protoc`/`build.rs`) |
 | Prometheus metrics | [`crates/locusdb-server/src/metrics.rs`](../crates/locusdb-server/src/metrics.rs) | `MetricsState` (lock-free `AtomicU64`, `Ordering::Relaxed`), `render_prometheus` |
-| PyO3 Python bindings | [`crates/locusdb-py/src/lib.rs`](../crates/locusdb-py/src/lib.rs) | `PyLocusDb`, `PyCollection`, `parse_filter`, `py_to_metadata_value` (`PyBool` before `i64`), `PyReadonlyArray2<f32>`, `py.allow_threads` |
+| SQL engine API & trait | [`crates/locusdb-core/src/sql/mod.rs`](../crates/locusdb-core/src/sql/mod.rs) | `LocusDbSql::sql`, re-exports `parse_sql`, `execute_sql`, `SqlResult` |
+| SQL AST definitions | [`crates/locusdb-core/src/sql/ast.rs`](../crates/locusdb-core/src/sql/ast.rs) | `Statement`, `CreateCollectionStmt`, `SelectStmt`, `OrderBy`, `VectorOp::{L2, Cosine, Dot}`, `FusionSpec::{Rrf, Linear}` |
+| SQL lexer | [`crates/locusdb-core/src/sql/lexer.rs`](../crates/locusdb-core/src/sql/lexer.rs) | `lex`, `Token`, `TokenKind` (`L2Op` `<->`, `CosineOp` `<=>`, `DotOp` `<#>`, `--` comments, `''` escapes) |
+| SQL recursive-descent parser | [`crates/locusdb-core/src/sql/parser.rs`](../crates/locusdb-core/src/sql/parser.rs) | `parse_sql`, `Parser::{parse_select, parse_or_expr, parse_and_expr, parse_predicate}` |
+| SQL planner / executor | [`crates/locusdb-core/src/sql/executor.rs`](../crates/locusdb-core/src/sql/executor.rs) | `execute_sql`, `execute_select`, `validate_vector_op`, `extract_text_matches`, `SqlResult::{Collections, Created, Dropped, Affected, Rows}` |
+| Cluster shard routers | [`crates/locusdb-cluster/src/router.rs`](../crates/locusdb-cluster/src/router.rs) | `jump_consistent_hash`, `jump_shard_for_id`, `ConsistentHashRing` (`DEFAULT_VNODES_PER_SHARD = 128`), `ShardRouter`, `RouterStrategy` |
+| Cluster WAL replication | [`crates/locusdb-cluster/src/replication.rs`](../crates/locusdb-cluster/src/replication.rs) | `ReplicationLog` (`since`, `wait_for_lsn`), `ReplicaState` (`wait_for_lsn`, `replication_lag`), `ReplicationPuller`, `apply_entry`, `ReplicatedOp` |
+| Cluster shard node server | [`crates/locusdb-cluster/src/node.rs`](../crates/locusdb-cluster/src/node.rs) | `NodeRole::{Primary, Replica}`, `ShardNode`, `RunningNode`, `ShardSearchRequest` (`/internal/wal/since/:lsn`, `/internal/wal/watermark`, `/internal/status`) |
+| Cluster coordinator | [`crates/locusdb-cluster/src/coordinator.rs`](../crates/locusdb-cluster/src/coordinator.rs) | `ClusterCoordinator`, `ReadPreference`, `ShardEndpoint`, `merge_hits`, `fuse_global_hits`, `coordinator_router` |
+| Cluster CLI binary | [`crates/locusdb-cluster/src/main.rs`](../crates/locusdb-cluster/src/main.rs) | `Commands::{Node, Coordinator}`, `parse_shard_specs` |
+| PyO3 Python bindings | [`crates/locusdb-py/src/lib.rs`](../crates/locusdb-py/src/lib.rs) | `PyLocusDb` (incl. `sql`), `PyCollection`, `parse_filter`, `py_to_metadata_value` (`PyBool` before `i64`), `PyReadonlyArray2<f32>`, `py.allow_threads` |
 
 ---
 
-## 3. 20 High-Signal Technical Interview Q&As
+## 3. 24 High-Signal Technical Interview Q&As
 
 ### Q1. Why use HNSW Algorithm 4 heuristic pruning (`select_neighbors_heuristic`) instead of keeping the closest `M` neighbors?
 Naive closest-`M` selection connects a node to `M` points inside its own dense cluster. On
@@ -148,23 +162,25 @@ cardinality of the `RoaringBitmap` filter mask against `total_live`:
   - `10k × 128d`: **1.0000** (`0.5%`, `0.006 ms` p99), **1.0000** (`2%`, `0.039 ms` p99),
     **0.9985** (`10%`, `1.415 ms` p99), **0.9685** (`50%`, `0.202 ms` p99). `p99/p50` stays
     between **1.25 and 2.68**.
-  - `10k × 768d` vs FAISS 4×: **1.0000 vs 0.0225** (`0.5%`, `2,198 QPS`), **1.0000 vs 0.0775**
-    (`2%`, `2,241 QPS`), **0.9750 vs 0.3005** (`10%`, `330 QPS`).
+  - `10k × 768d` vs FAISS 4×: **1.0000 vs 0.0225** (`0.5%`, `3,631 QPS`), **1.0000 vs 0.0775**
+    (`2%`, `1,907 QPS`), **0.9750 vs 0.3005** (`10%`, `333 QPS`).
 
 ### Q4. Why did LocusDB lose to FAISS at 50% selectivity on `10k × 768d`? (Honest Debugging Story!)
-On `synthetic_clustered_10000x768` at `s = 50%` (5,000 matching vectors), LocusDB reported
-**0.2080 Recall@10** and **24.341 ms p99** vs FAISS 4× post-filter's **0.3655** and
-**1.039 ms p99**. Reading the actual code reveals two concrete root causes:
-1. **Range filter bitmap union cost:** In [`bitmap_index.rs`](../crates/locusdb-core/src/filter/bitmap_index.rs),
+On `synthetic_clustered_10000x768` at `s = 50%` (5,000 matching vectors), v0.1.0 LocusDB reported
+**0.2080 Recall@10** and **24.341 ms p99** vs FAISS 4× post-filter's **0.3655** and **1.039 ms p99**.
+Reading the actual code revealed two concrete root causes:
+1. **ACORN-1 expansion overhead on hard 768d geometry:** With `one_hop_match_ratio = 0.75` at
+   `s = 0.50`, almost every node triggered 2-hop bridge expansion (including already-evaluated
+   matching nodes). In v0.2.0 (`crates/locusdb-core/src/index/acorn.rs`), selectivity-aware budgets
+   for `selectivity >= 0.30` and skipping 2-hop expansion through matching bridges lifted Recall@10
+   from **0.2080 → 0.2790** (+34% relative).
+2. **Range filter bitmap union cost:** In [`bitmap_index.rs`](../crates/locusdb-core/src/filter/bitmap_index.rs),
    `evaluate_int64_comparison` iterates `field_map.range(..value)` and does `result |= bitmap` for
    every distinct integer key. With a `group_lt` predicate covering 5,000 distinct values, every
-   query unions thousands of tiny bitmaps before graph traversal even starts.
-2. **ACORN-1 expansion overhead on hard 768d geometry:** With `one_hop_match_ratio = 0.75` at
-   `s = 0.50`, almost every node triggers 2-hop bridge expansion, hitting `eval_budget` /
-   `bridge_budget` caps on a difficult 768d space at `ef = 64`.
-- **Concrete fixes:** (a) store interval/prefix-bucketed bitmaps (or skip-list ranges) in
-  `RoaringMetadataIndex`, and (b) disable 2-hop expansion or scale budgets smoothly as
-  `selectivity -> 0.5+` (or fall back to wider-beam post-filtering above ~40% selectivity).
+   query unions thousands of tiny bitmaps before graph traversal even starts (`p50 = 14.54 ms`,
+   `p99 = 25.87 ms`).
+- **Remaining fix:** store interval/prefix-bucketed bitmaps (or skip-list ranges) in
+  `RoaringMetadataIndex`, and consider falling back to wider-beam HNSW above ~40% selectivity.
 
 ### Q5. How does the `O(1)`-reset `VisitedPool` work in ACORN-1 and HNSW?
 Allocating and zeroing a `Vec<bool>` of size `N` per query is `O(N)` work that dominates latency
@@ -228,15 +244,15 @@ loads on aligned addresses carry zero penalty.)
   - **128d slab scan (`bench_results.json`):** `SQ8` (`4×` rescore) = **1.0000 Recall@10** at
     **4.00×** (`1.22 MB` vs `4.88 MB`); `BQ1` (`8×` rescore, 80 candidates) = **0.4820 Recall@10**
     at **32.00×** (`0.15 MB`, `1,589.2 QPS`, `0.771 ms` p99).
-  - **768d `Collection` sweep (`bench_baselines.json`):** `FP32 (ef=64)` = **0.4155** (`595.0 QPS`,
-    `29.30 MB`); `SQ8 (rf=4)` = **0.4155** (**686.3 QPS**, `7.32 MB`, **4.00×**); `BQ1 (rf=16)` =
-    **0.6835** (`339.5 QPS`, `0.92 MB`, **32.00×**); `BQ1 (rf=32)` = **0.8830** (`267.2 QPS`,
+  - **768d `Collection` sweep (`bench_baselines.json`):** `FP32 (ef=64)` = **0.4155** (`774.8 QPS`,
+    `29.30 MB`); `SQ8 (rf=4)` = **0.4155** (**788.3 QPS**, `7.32 MB`, **4.00×**); `BQ1 (rf=16)` =
+    **0.6835** (`468.5 QPS`, `0.92 MB`, **32.00×**); `BQ1 (rf=32)` = **0.8830** (`300.9 QPS`,
     `0.92 MB`, **32.00×**).
 - **Critical honesty note:** In `Collection::search_vector_only`, LocusDB maintains `sq8_slab` and
   `binary_slab` (reported by `stats()['quantized_bytes']`), while HNSW traversal currently scores
   distances against `fp32_slab` and computes `k_search = top_k * rescore_factor` with
   `ef = max(ef_search, k_search)`. That is why `BQ1 (rf=32)` hits `0.8830`—matching the equal-beam
-  control `FP32 ref (ef=320)` (`0.8830`, `280.3 QPS`). In an interview, proactively naming this
+  control `FP32 ref (ef=320)` (`0.8830`, `308.7 QPS`). In an interview, proactively naming this
   control experiment shows rigor rather than hand-waving.
 
 ### Q9. Walk through the WAL binary format and torn-write recovery on `SIGKILL`.
@@ -375,19 +391,19 @@ Measured with [`scripts/bench_baselines.py`](../scripts/bench_baselines.py) agai
 `efConstruction=200`, `efSearch=64`, exact NumPy ground truth;
 [`bench_baselines.json`](../bench_baselines.json)):
 - **Where LocusDB wins (filtered search, 0.5%–10% selectivity):**
-  - `0.5%`: **1.0000** (`2,198 QPS`, `1.178 ms` p99) vs FAISS 4× **0.0225** (`1,732 QPS`).
-  - `2.0%`: **1.0000** (`2,241 QPS`, `0.761 ms` p99) vs FAISS 4× **0.0775** (`1,654 QPS`).
-  - `10.0%`: **0.9750** (`330 QPS`, `4.472 ms` p99) vs FAISS 4× **0.3005** (`1,719 QPS`).
+  - `0.5%`: **1.0000** (`3,631 QPS`, `0.395 ms` p99) vs FAISS 4× **0.0225** (`1,757 QPS`).
+  - `2.0%`: **1.0000** (`1,907 QPS`, `0.992 ms` p99) vs FAISS 4× **0.0775** (`1,700 QPS`).
+  - `10.0%`: **0.9750** (`333 QPS`, `4.432 ms` p99) vs FAISS 4× **0.3005** (`1,709 QPS`).
 - **Where FAISS wins (raw unfiltered speed & build time):**
-  - Unfiltered `ef=64`: FAISS `IndexHNSWFlat` builds in **4.95 s** vs **35.78 s** (7.2× faster,
-    C++/OpenMP 4 threads) and serves **1,742 QPS** (`0.536 ms` p50) vs **696 QPS** (`1.337 ms` p50),
+  - Unfiltered `ef=64`: FAISS `IndexHNSWFlat` builds in **3.43 s** vs **32.46 s** (9.5× faster,
+    C++/OpenMP 4 threads) and serves **1,708 QPS** (`0.550 ms` p50) vs **790 QPS** (`1.223 ms` p50),
     though LocusDB had slightly higher Recall@10 (**0.4155 vs 0.3675**; at `ef=512`, **0.9600 vs
     0.9415**).
-- **Honest weakness (`s = 50%` on 768d):** LocusDB **0.2080** (`24.34 ms` p99) vs FAISS 4×
-  **0.3655** (`1.04 ms` p99), explained in Q4.
+- **Honest weakness (`s = 50%` on 768d):** LocusDB **0.2790** (improved from `0.2080` in v0.2.0,
+  `25.87 ms` p99) vs FAISS 4× **0.3655** (`1.01 ms` p99), explained in Q4.
 - **Systems differentiator:** FAISS is an in-memory ANN library (no WAL, no crash recovery, no
-  metadata bitmaps, no BM25/RRF hybrid search, no HTTP/gRPC server). LocusDB is a durable,
-  concurrent database engine.
+  metadata bitmaps, no SQL, no distributed sharding/replication, no BM25/RRF hybrid search, no
+  HTTP/gRPC server). LocusDB is a durable, distributed, concurrent database engine.
 
 ### Q19. Why is `locusdb-py` excluded from the root Cargo workspace?
 Because linking a PyO3 `cdylib` extension module requires Python headers and `pythonXY.lib` on
@@ -419,6 +435,30 @@ requiring a Python linker; `locusdb-py` is built separately via `maturin develop
      quorum ack; queries scatter-gather top-`k` (or route to a single shard when a tenant filter
      is present) and merge with global RRF/min-heap reduction.
 
+### Q21. Why does LocusDB implement both Jump Consistent Hash and a Virtual-Node Hash Ring? How does minimal key movement ($1/N$) work?
+In [`crates/locusdb-cluster/src/router.rs`](../crates/locusdb-cluster/src/router.rs), `ShardRouter` offers both strategies because they solve different operational topologies:
+- **Jump Consistent Hash (`jump_consistent_hash` / Lamping & Veach 2014):** Uses a deterministic linear congruential generator driven by the pre-hashed key (`mix_u64` SplitMix64 avalanche) to step across buckets `0..N` in **$O(\ln N)$ time and $O(1)$ memory**—zero ring allocation. At step `j = floor((b + 1) * 2^31 / ((key >> 33) + 1))`, the probability of jumping onto the newly added bucket `N` when growing from `N` to `N+1` is exactly **`1 / (N + 1)`**, and keys **only** move to bucket `N` (never between existing shards). Its limitation is that buckets must be contiguous `0..N-1`; you cannot remove an arbitrary middle shard without renumbering.
+- **Virtual-Node Hash Ring (`ConsistentHashRing`, `DEFAULT_VNODES_PER_SHARD = 128`):** Places 128 FNV-1a + SplitMix64 tokens per shard onto a `BTreeMap<u64, u32>`. That costs `O(N · V)` memory and `O(log(N · V))` lookups, but supports **arbitrary shard addition/removal** and **distinct clockwise replica selection** (`replicas_for_key`) for replication factor `R`.
+- **Tested guarantees:** Both routers are unit-tested on 10,000 keys for uniformity (chi-squared / max deviation) and minimal remapping (`3→4` JumpHash moves ~25% exclusively to shard 3; `4→5` HashRing moves ~20% exclusively to shard 4 and restores exact mappings on removal).
+
+### Q22. Why does per-shard local RRF break global top-k ranking, and how does `ClusterCoordinator` solve it?
+Suppose a hybrid query (`vector` + `text`) fans out to 2 shards, each running RRF locally and returning its local top-`k`:
+1. **Uncomparable local ranks:** On Shard 0, document `A` might be dense rank #1 and BM25 rank #1 among weak matches, receiving `1/61 + 1/61 = 0.0328`. On Shard 1, document `B` might be globally stronger on *both* signals, or globally #1 dense (and absent from Shard 1's sparse list because Shard 1 lacks a term), yet rank #2 behind another local doc.
+2. **Truncated cross-branch overlap:** If a doc is globally #1 in dense on Shard 0 but #50 in BM25 locally, or vice versa, merging per-shard fused scores corrupts the true global `RRF(d) = 1/(k + global_rank_dense(d)) + 1/(k + global_rank_sparse(d))`.
+- **Solution in [`coordinator.rs`](../crates/locusdb-cluster/src/coordinator.rs):** When both `request.vector` and `request.text` are present, `ClusterCoordinator::search` issues **two parallel scatter-gather passes** (`tokio::join!`) with `candidate_k = max(top_k * 4, 64)`—one dense-only, one sparse-only. Each pass globally merges and sorts shard results via `merge_hits` (deduping by `ExternalId` and breaking ties deterministically by ascending ID), and only *then* calls `fuse_global_hits` with exact global `RRF` or `Linear` fusion.
+
+### Q23. How does LSN-ordered async WAL replication achieve read-your-writes without stalling writes synchronously?
+Synchronous quorum replication pays cross-network RTT and replica disk flush on every write, killing write throughput and availability when one replica lags. In [`crates/locusdb-cluster/src/replication.rs`](../crates/locusdb-cluster/src/replication.rs) and [`node.rs`](../crates/locusdb-cluster/src/node.rs):
+- **Fast primary writes:** Primary appends mutations to `ReplicationLog` (strictly monotonic `lsn: u64`, NDJSON-persisted) and returns immediately with `{ lsn }` (or `lsn_vector: BTreeMap<u32, u64>` for partitioned batches).
+- **Async pull loop:** Each replica runs `ReplicationPuller`, polling `GET /internal/wal/since/{applied_lsn}?limit=256`, applying entries idempotently via `spawn_blocking` (`apply_entry`), atomically persisting `replica_state.json`, and advancing `applied_lsn: AtomicU64`.
+- **Race-free read-your-writes (`min_lsn`):** Clients pass the returned `min_lsn` (or `min_lsn_vector`) on reads that require seeing their own write. `wait_on_atomic_lsn` registers `let fut = notify.notified(); tokio::pin!(fut); fut.as_mut().enable();` **before** re-checking `atomic.load(Ordering::Acquire) >= min_lsn`. That check-register-recheck pattern prevents lost wakeups between checking the atomic and parking on `tokio::sync::Notify`, delivering bounded-staleness read-your-writes while leaving unrelated readers and all primary writes unblocked. If a replica exceeds `timeout_ms`, it returns `ClusterError::ReplicationTimeout`.
+
+### Q24. How does the zero-dependency hand-written SQL recursive-descent parser compile `WHERE ... AND text MATCH '...' ORDER BY vector <=> [...]` into `FilterExpr` + `SearchRequest`?
+Instead of pulling in `sqlparser` or a parser-generator dependency, [`crates/locusdb-core/src/sql/`](../crates/locusdb-core/src/sql/) implements a compact ~850-line compiler:
+1. **Lexer (`lexer.rs::lex`):** Scans UTF-8 characters into `Token { kind, line, col }`, recognizing pgvector distance operators (`<->` L2, `<=>` Cosine, `<#>` Dot), comparison operators (`=`, `!=`, `<>`, `<`, `<=`, `>`, `>=`), `--` comments, single-quoted strings with `''` escaping, ints/floats/booleans, and vector brackets `[...]`.
+2. **Recursive-descent parser (`parser.rs::parse_sql`):** Parses `SHOW COLLECTIONS`, `CREATE COLLECTION`, `DROP COLLECTION`, `DELETE FROM ... WHERE id = <u64>`, and `SELECT` with flexible clause loops (`WHERE`, `ORDER BY`, `USING RRF(k=...)` / `USING LINEAR(alpha=...)`, `LIMIT`, `EF_SEARCH`). Boolean precedence is encoded directly in the call stack: `parse_or_expr` → `parse_and_expr` → `parse_primary_expr` (parentheses or predicate), so `AND` always binds tighter than `OR`.
+3. **Bridging `text MATCH` cleanly (`executor.rs`):** When `parse_predicate` sees `<field> MATCH '...'`, it emits a sentinel `FilterExpr::Eq { field: "__text_match__", value: MetadataValue::String(q) }`. `execute_select` runs `extract_text_matches` to hoist the query text into `SearchRequest::text` and strip the sentinel from `AND` filter trees (preserving `OR` semantics by collecting without stripping). It also calls `validate_vector_op` so using `<->` against a Cosine collection fails immediately with a clear error, defaults dual vector+text queries to `FusionStrategy::Rrf { k: 60 }`, and delegates straight to `Collection::search`—automatically reusing Roaring bitmaps, ACORN-1, SIMD kernels, and BM25.
+
 ---
 
 ## 4. Tailored Resume Bullets (Copy-Paste Ready)
@@ -428,13 +468,14 @@ All numbers below are exact measured values from [`bench_results.json`](../bench
 
 ### SDE / Systems Roles
 
-- Built **LocusDB**, an embeddable vector and hybrid search database in Rust (PyO3 Python SDK,
-  Axum HTTP + Tonic gRPC server, CRC32-framed WAL, `mmap` snapshots, Windows-safe atomic manifest
-  swap); verified **0 lost records across 6,000 writes** after a 256-byte torn WAL tail
-  (`3,651.44 ms` replay, `4,058.86 ms` cold boot).
+- Built **LocusDB**, a distributed vector and hybrid search database in Rust (consistent-hash
+  sharding + LSN-ordered WAL replication in `locusdb-cluster`, zero-dependency SQL engine, PyO3
+  Python SDK, Axum HTTP + Tonic gRPC server, CRC32-framed WAL, `mmap` snapshots, Windows-safe
+  atomic manifest swap); verified **0 lost records across 6,000 writes** after a 256-byte torn
+  WAL tail (`3,651.44 ms` replay, `4,058.86 ms` cold boot).
 - Engineered an adaptive filtered-search planner (`RoaringBitmap` exact SIMD scan `< 5%`
   selectivity, ACORN-1 2-hop predicate-aware HNSW `≥ 5%`) achieving **Recall@10 1.0000 vs 0.0225**
-  for FAISS `IndexHNSWFlat` 4× post-filtering at 0.5% selectivity on 10k × 768d (**2,198 QPS**)
+  for FAISS `IndexHNSWFlat` 4× post-filtering at 0.5% selectivity on 10k × 768d (**3,631 QPS**)
   and **0.9750 vs 0.3005** at 10% selectivity (`0.0020 → 1.0000` at 0.5% on 10k × 128d).
 - Wrote runtime-dispatched AVX2+FMA SIMD kernels (4×-unrolled dot/L2, 64-byte cache-line aligned
   slabs) hitting **4.37× speedup at 768d** (`0.1056` vs `0.4615 µs`), plus SQ8/1-bit quantization
@@ -443,13 +484,14 @@ All numbers below are exact measured values from [`bench_results.json`](../bench
 ### AI / ML Infrastructure Roles
 
 - Built a from-scratch Rust retrieval engine combining HNSW/ACORN-1 dense ANN and Okapi BM25 via
-  Reciprocal Rank Fusion over shared `RoaringBitmap` filters, with GIL-released PyO3 bindings and
-  Tokio `spawn_blocking` HTTP/gRPC server; sustained **686 QPS SQ8 / 595 QPS FP32** on 10k × 768d
+  Reciprocal Rank Fusion over shared `RoaringBitmap` filters, with a pgvector-style SQL engine,
+  global scatter-gather hybrid fusion across shards, GIL-released PyO3 bindings, and Tokio
+  `spawn_blocking` HTTP/gRPC server; sustained **788 QPS SQ8 / 775 QPS FP32** on 10k × 768d
   embeddings (`p99/p50` tail ratio **1.25–2.68** across 128d filtered buckets).
 - Benchmarked head-to-head against `faiss-cpu 1.16.1` on 10k × 768d LLM-scale vectors with exact
   NumPy ground truth: raised filtered Recall@10 from **0.0225–0.3005 to 1.0000–0.9750** at
-  0.5%–10% selectivity while documenting a 50% selectivity trade-off (`0.2080` vs `0.3655`) and
-  its concrete bitmap-union root cause.
+  0.5%–10% selectivity while improving 50% selectivity from **0.2080 → 0.2790** (vs `0.3655`)
+  and documenting the bitmap-union root cause.
 - Implemented 768d 1-bit binary quantization with oversampled exact FP32 rescoring, cutting the
   quantized vector slab **32.00×** (`29.30 MB → 0.92 MB`) and reaching **0.8830 Recall@10 at
-  267.2 QPS** (`rescore_factor=32`), matching an equal-beam FP32 `ef=320` control (`0.8830`).
+  300.9 QPS** (`rescore_factor=32`), matching an equal-beam FP32 `ef=320` control (`0.8830`).

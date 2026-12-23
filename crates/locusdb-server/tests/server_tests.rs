@@ -717,3 +717,93 @@ async fn grpc_all_rpcs_and_error_mapping() {
     assert_eq!(compacted.live_count, 1);
     assert_eq!(compacted.deleted_count, 0);
 }
+
+#[tokio::test]
+async fn rest_sql_endpoint_end_to_end() {
+    let server = TestServer::start().await;
+
+    let exec = |query: &str| {
+        let client = server.client.clone();
+        let url = server.url("/v1/sql");
+        let q = query.to_string();
+        async move {
+            client
+                .post(url)
+                .json(&json!({"query": q}))
+                .send()
+                .await
+                .expect("POST /v1/sql")
+        }
+    };
+
+    // Create collection
+    let resp = exec("CREATE COLLECTION docs (DIM 4, METRIC 'cosine', QUANTIZATION 'fp32')").await;
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body: Value = resp.json().await.expect("json");
+    assert_eq!(body["type"], "created");
+    assert_eq!(body["name"], "docs");
+
+    // Show collections
+    let resp = exec("SHOW COLLECTIONS").await;
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body: Value = resp.json().await.expect("json");
+    assert_eq!(body["type"], "collections");
+    assert!(body["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "docs"));
+
+    // Insert points via REST batch for convenience
+    let points = sample_points();
+    let upsert_resp = server
+        .client
+        .post(server.url("/v1/collections/docs/points/batch"))
+        .json(&points)
+        .send()
+        .await
+        .expect("batch upsert");
+    assert_eq!(upsert_resp.status(), reqwest::StatusCode::OK);
+
+    // Vector SQL select
+    let resp = exec("SELECT id, text FROM docs WHERE lang = 'rust' ORDER BY vector <=> [1.0, 0.0, 0.0, 0.0] LIMIT 5").await;
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body: Value = resp.json().await.expect("json");
+    assert_eq!(body["type"], "rows");
+    let rows = body["rows"].as_array().expect("rows array");
+    assert!(!rows.is_empty());
+    // should include rust docs
+    let ids: Vec<i64> = rows
+        .iter()
+        .filter_map(|r| r["values"]["id"].as_i64())
+        .collect();
+    assert!(ids.contains(&1) || ids.contains(&2) || ids.contains(&6));
+
+    // Hybrid SQL (text match + vector) with RRF
+    let resp = exec("SELECT id FROM docs WHERE text MATCH 'acorn graph' AND lang = 'rust' ORDER BY vector <=> [0.8, 0.2, 0.0, 0.0] LIMIT 3 USING RRF(k=60)").await;
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body: Value = resp.json().await.expect("json");
+    assert_eq!(body["type"], "rows");
+    let rows = body["rows"].as_array().expect("rows array");
+    assert!(rows.iter().any(|r| r["values"]["id"].as_i64() == Some(2)));
+
+    // Delete via SQL
+    let resp = exec("DELETE FROM docs WHERE id = 6").await;
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body: Value = resp.json().await.expect("json");
+    assert_eq!(body["type"], "affected");
+    assert_eq!(body["count"], 1);
+
+    // Invalid SQL -> 400
+    let resp = exec("SELEC bad FROM docs").await;
+    assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+    let body: Value = resp.json().await.expect("json");
+    assert!(!body["error"].as_str().unwrap_or_default().is_empty());
+
+    // Drop collection
+    let resp = exec("DROP COLLECTION docs").await;
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body: Value = resp.json().await.expect("json");
+    assert_eq!(body["type"], "dropped");
+    assert_eq!(body["name"], "docs");
+}

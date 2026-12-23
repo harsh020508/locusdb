@@ -17,11 +17,10 @@ p99**.
 
 [Architecture](./docs/ARCHITECTURE.md) · [WAL & Snapshot Format](./docs/WAL_FORMAT.md) · [Benchmarks](./docs/BENCHMARKS.md) · [Interview Guide](./docs/INTERVIEW_GUIDE.md) · [Contributing](./CONTRIBUTING.md)
 
-> Status: pre-1.0, under active implementation. Local benchmark results — 10k synthetic
-> clustered vectors at 128d (AVX2+FMA engine suite) and 768d (FAISS head-to-head baseline) — are
-> published in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md),
-> [`bench_results.json`](./bench_results.json), and [`bench_baselines.json`](./bench_baselines.json).
-> API snippets show the target v1 surface and the exact signatures live in the crate docs.
+> Status: **v0.2.0**. Local benchmark results — 10k synthetic clustered vectors at 128d
+> (AVX2+FMA engine suite) and 768d (FAISS head-to-head baseline) — are published in
+> [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md), [`bench_results.json`](./bench_results.json),
+> and [`bench_baselines.json`](./bench_baselines.json).
 
 ---
 
@@ -164,7 +163,62 @@ curl -s http://localhost:8080/v1/collections/demo/search \
 
 gRPC (Tonic, protobuf) listens on `:50051` and exposes the same engine handle as HTTP.
 
-### 3. From source
+### 3. SQL Query Engine (Python SDK & HTTP)
+
+LocusDB includes a zero-dependency, hand-written pgvector-style SQL engine (`locusdb-core/src/sql/`)
+supporting `SHOW COLLECTIONS`, `CREATE COLLECTION`, `DROP COLLECTION`, `DELETE ... WHERE id = N`,
+and `SELECT` with `WHERE`, `text MATCH`, `<->`/`<=>`/`<#>`, `USING RRF`/`LINEAR`, `LIMIT`, and
+`EF_SEARCH`.
+
+```python
+import locusdb
+
+db = locusdb.open("./data")
+db.sql("CREATE COLLECTION docs (DIM 4, METRIC 'cosine', QUANTIZATION 'fp32')")
+
+col = db.get_collection("docs")
+col.upsert_batch(
+    ids=[1, 2],
+    vectors=[[1.0, 0.0, 0.0, 0.0], [0.8, 0.2, 0.0, 0.0]],
+    texts=["rust hnsw search", "acorn filtered graph traversal"],
+    metadata=[{"lang": "rust"}, {"lang": "rust"}],
+)
+
+rows = db.sql(
+    "SELECT id, score, lang FROM docs "
+    "WHERE text MATCH 'acorn graph' AND lang = 'rust' "
+    "ORDER BY vector <=> [0.8, 0.2, 0.0, 0.0] "
+    "LIMIT 5 USING RRF(k=60)"
+)
+```
+
+```bash
+curl -s http://localhost:8080/v1/sql \
+  -H 'content-type: application/json' \
+  -d '{"query": "SELECT id, score FROM docs WHERE lang = '\''rust'\'' ORDER BY vector <=> [1.0, 0.0, 0.0, 0.0] LIMIT 5"}'
+```
+
+### 4. Distributed Cluster (Sharding + WAL Replication)
+
+`locusdb-cluster` runs writable primary shard nodes, LSN-ordered async WAL-streaming replicas,
+and a stateless scatter-gather coordinator with global dense+sparse RRF/Linear fusion and
+automatic replica failover:
+
+```bash
+# Shard 0 primary + replica
+cargo run --release -p locusdb-cluster -- node --role primary --shard-id 0 --port 8081 --data-dir ./data/s0-p
+cargo run --release -p locusdb-cluster -- node --role replica --shard-id 0 --primary-url http://127.0.0.1:8081 --port 8082 --data-dir ./data/s0-r
+
+# Shard 1 primary
+cargo run --release -p locusdb-cluster -- node --role primary --shard-id 1 --port 8083 --data-dir ./data/s1-p
+
+# Coordinator routing via consistent hashing (`primary+replica1,...`)
+cargo run --release -p locusdb-cluster -- coordinator --port 8080 \
+  --shards http://127.0.0.1:8081+http://127.0.0.1:8082,http://127.0.0.1:8083 \
+  --read-preference prefer-replica
+```
+
+### 5. From source
 
 ```bash
 cargo build --release --workspace
@@ -190,8 +244,8 @@ cargo run --release -p locusdb-server -- --data-dir ./data --http-port 8080 --gr
 | SIMD kernels | ✅ | AVX2+FMA / NEON / scalar fallback (runtime dispatch) |
 | Metadata filtering | ✅ | Categorical, numeric range, set membership, boolean conjunctions |
 | Tombstone deletes | ✅ | Liveness `RoaringBitmap`, reclaim at next generation |
-| Distributed sharding / replication | ❌ | Not in v1 |
-| SQL | ❌ | Not planned |
+| Distributed sharding / replication | ✅ | Consistent-hash sharding (Jump Consistent Hash + 128-vnode Hash Ring), parallel scatter-gather with global fusion, LSN-ordered Primary→Replica WAL streaming & failover in `locusdb-cluster` |
+| SQL | ✅ | From-scratch pgvector-style SQL engine with `WHERE`, `text MATCH`, `<=>`/`<->`/`<#>`, `USING RRF`/`LINEAR` in core, `POST /v1/sql`, and Python `db.sql()` |
 
 ---
 
@@ -231,27 +285,29 @@ Measured with [`scripts/bench_baselines.py`](./scripts/bench_baselines.py) again
 
 | Selectivity | LocusDB Recall@10 | LocusDB p99 | FAISS top-k Recall@10 | FAISS 4× Recall@10 | FAISS 4× p99 |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0.5% | **1.0000** | 1.178 ms | 0.0050 | 0.0225 | 0.859 ms |
-| 2.0% | **1.0000** | 0.761 ms | 0.0150 | 0.0775 | 1.056 ms |
-| 10.0% | **0.9750** | 4.472 ms | 0.1065 | 0.3005 | 0.895 ms |
-| 50.0% | 0.2080 | 24.341 ms | 0.3530 | **0.3655** | 1.039 ms |
+| 0.5% | **1.0000** | **0.395 ms** | 0.0050 | 0.0225 | 0.826 ms |
+| 2.0% | **1.0000** | 0.992 ms | 0.0150 | 0.0775 | 0.810 ms |
+| 10.0% | **0.9750** | 4.432 ms | 0.1065 | 0.3005 | 0.819 ms |
+| 50.0% | 0.2790 | 25.873 ms | 0.3530 | **0.3655** | 1.010 ms |
 
-> At 50% selectivity LocusDB's ACORN-1 path trails FAISS post-filtering (0.2080 vs 0.3655) on
-> this hard 768d corpus; the `group_lt` range filter and fixed ACORN budget are the measured
-> causes, documented in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md#82-suite-b--filtered-search-locusdb-adaptiveplanner-vs-faiss-post-filtering).
+> In v0.2.0, selectivity-aware ACORN-1 budgets raised 50% selectivity Recall@10 on this hard
+> 768d corpus from **0.2080 → 0.2790** (+34% relative). It still trails FAISS post-filtering
+> (0.2790 vs 0.3655) because the `group_lt` range filter unions 5,000 per-distinct-value bitmaps
+> per query; see [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md#82-suite-b--filtered-search-locusdb-adaptiveplanner-vs-faiss-post-filtering).
 
 **768d quantization sweep (same 10k × 768d corpus):**
 
 | Mode | Recall@10 | QPS | Quantized vector RAM | Compression |
 | --- | ---: | ---: | ---: | ---: |
-| FP32 (`ef=64`) | 0.4155 | 595.0 | 29.30 MB | 1.00× |
-| SQ8 (`rf=4`) | 0.4155 | **686.3** | 7.32 MB | **4.00×** |
-| BQ1 (`rf=16`) | 0.6835 | 339.5 | 0.92 MB | **32.00×** |
-| BQ1 (`rf=32`) | **0.8830** | 267.2 | 0.92 MB | **32.00×** |
+| FP32 (`ef=64`) | 0.4155 | 774.8 | 29.30 MB | 1.00× |
+| SQ8 (`rf=4`) | 0.4155 | **788.3** | 7.32 MB | **4.00×** |
+| BQ1 (`rf=16`) | 0.6835 | 468.5 | 0.92 MB | **32.00×** |
+| BQ1 (`rf=32`) | **0.8830** | 300.9 | 0.92 MB | **32.00×** |
 
-**Unfiltered HNSW (10k × 768d, `ef=64`):** LocusDB 0.4155 Recall@10 at p50 1.337 ms / 695.7 QPS
-(build 35.8 s) vs FAISS 0.3675 Recall@10 at p50 0.536 ms / 1,742.3 QPS (build 5.0 s). FAISS leads
-on raw unfiltered speed; LocusDB adds durability, filtered search, and hybrid BM25+RRF.
+**Unfiltered HNSW (10k × 768d, `ef=64`):** LocusDB 0.4155 Recall@10 at p50 1.223 ms / 790.2 QPS
+(build 32.5 s) vs FAISS 0.3675 Recall@10 at p50 0.550 ms / 1,708.3 QPS (build 3.4 s). FAISS leads
+on raw unfiltered speed; LocusDB adds durability, SQL, distributed sharding/replication, filtered
+search, and hybrid BM25+RRF.
 
 ![FAISS Filtered Comparison](./docs/charts/faiss_filtered_comparison.png)
 
@@ -266,7 +322,7 @@ on raw unfiltered speed; LocusDB adds durability, filtered search, and hybrid BM
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | System design, filtered-search collapse, memory & p99 latency, concurrency, trade-offs, interview Q&A |
 | [`docs/WAL_FORMAT.md`](./docs/WAL_FORMAT.md) | Byte-level WAL frame layout, payload encodings, snapshot header/slab, crash recovery state machine |
 | [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md) | Datasets, metrics, methodology, 128d and 768d results, FAISS baseline, regression gates |
-| [`docs/INTERVIEW_GUIDE.md`](./docs/INTERVIEW_GUIDE.md) | Code-grounded interview prep: pitches, codebase map, 20 Q&As, resume bullets |
+| [`docs/INTERVIEW_GUIDE.md`](./docs/INTERVIEW_GUIDE.md) | Code-grounded interview prep: pitches, codebase map, 24 Q&As, resume bullets |
 | [`docs/LAUNCH_POST.md`](./docs/LAUNCH_POST.md) | Launch thread, LinkedIn post, resume bullets |
 | [`CHANGELOG.md`](./CHANGELOG.md) | Release history |
 | [`CONTRIBUTING.md`](./CONTRIBUTING.md) | Architecture map, dev setup, checks, PR checklist |
@@ -278,7 +334,8 @@ on raw unfiltered speed; LocusDB adds durability, filtered search, and hybrid BM
 
 ```text
 crates/
-├── locusdb-core      Engine: storage, WAL, HNSW/ACORN-1, BM25, planner, fusion
+├── locusdb-core      Engine: storage, WAL, HNSW/ACORN-1, BM25, planner, fusion, SQL
+├── locusdb-cluster   Distributed sharding, scatter-gather coordinator, WAL replication
 ├── locusdb-py        PyO3 bindings (maturin; excluded from default workspace)
 ├── locusdb-server    Axum HTTP + Tonic gRPC server binary
 └── locusdb-bench     Benchmark and recall harness
@@ -305,7 +362,7 @@ cargo build --workspace --release
 
 CI runs the same four commands on Linux and Windows; see
 [`.github/workflows/ci.yml`](./.github/workflows/ci.yml). `--workspace` covers `locusdb-core`,
-`locusdb-server`, and `locusdb-bench`; `locusdb-py` is excluded from the default workspace and is
+`locusdb-cluster`, `locusdb-server`, and `locusdb-bench`; `locusdb-py` is excluded from the default workspace and is
 built separately with `maturin develop --release -m crates/locusdb-py/Cargo.toml`.
 
 ### Storage defaults

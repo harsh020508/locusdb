@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use locusdb_core::{
-    CollectionConfig, CollectionStats, ExternalId, PointRecord, SearchHit, SearchRequest,
+    sql, CollectionConfig, CollectionStats, ExternalId, PointRecord, SearchHit, SearchRequest,
 };
 use serde::Serialize;
 use tower_http::cors::CorsLayer;
@@ -44,6 +44,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/v1/collections/:name/search", post(search))
         .route("/v1/collections/:name/compact", post(compact))
+        .route("/v1/sql", post(sql_query))
         .layer(middleware::from_fn(move |req: Request, next: Next| {
             let m = Arc::clone(&metrics_state);
             async move {
@@ -236,4 +237,19 @@ async fn compact(
         status: "compacted",
         stats,
     }))
+}
+
+#[derive(serde::Deserialize)]
+struct SqlRequest {
+    query: String,
+}
+
+async fn sql_query(
+    State(state): State<AppState>,
+    Json(req): Json<SqlRequest>,
+) -> Result<Json<sql::SqlResult>, ApiError> {
+    let db = Arc::clone(&state.db);
+    let query = req.query;
+    let result = tokio::task::spawn_blocking(move || sql::execute_sql(&db, &query)).await??;
+    Ok(Json(result))
 }

@@ -4,6 +4,48 @@ All notable changes to LocusDB are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] — 2026-12-23
+
+Distributed sharding, LSN-ordered WAL replication, zero-dependency SQL engine,
+and selectivity-aware ACORN-1 improvements.
+
+### Added
+
+- **Distributed cluster layer (`crates/locusdb-cluster`)**
+  - Jump Consistent Hash (`jump_consistent_hash`, $O(\ln N)$ time / $O(1)$ space / $1/N$ movement)
+    and 128-vnode `ConsistentHashRing` supporting arbitrary shard add/remove and distinct
+    replication-factor-$R$ placement.
+  - Primary/Replica Axum shard nodes (`ShardNode`, `NodeRole::{Primary, Replica}`) backed by
+    `ReplicationLog` (NDJSON-persisted monotonic LSNs) and `ReplicaState` (`AtomicU64` +
+    `tokio::sync::Notify` race-free `wait_for_lsn` for read-your-writes bounded staleness).
+  - Background pull-based `ReplicationPuller` polling `GET /internal/wal/since/:lsn`.
+  - Stateless `ClusterCoordinator` with partitioned batch writes, parallel scatter-gather search,
+    global dense+sparse RRF/Linear fusion (`fuse_global_hits`), configurable `ReadPreference`,
+    and automatic replica→primary failover.
+  - CLI binary (`locusdb-cluster node` / `locusdb-cluster coordinator`).
+- **SQL query engine (`crates/locusdb-core/src/sql/`)**
+  - Zero-dependency lexer, recursive-descent AST parser (`AND > OR` precedence, parenthesized
+    grouping, `IN`), and executor compiling directly into `FilterExpr` + `SearchRequest`.
+  - Supports `SHOW COLLECTIONS`, `CREATE COLLECTION`, `DROP COLLECTION`,
+    `DELETE FROM ... WHERE id = <u64>`, and `SELECT` with `WHERE`, `text MATCH '...'`,
+    pgvector operators (`<->` L2, `<=>` cosine, `<#>` dot), `USING RRF(k=...)` /
+    `USING LINEAR(alpha=...)`, `LIMIT`, and `EF_SEARCH`.
+  - Exposed via `LocusDbSql::sql` trait in core, `POST /v1/sql` in `locusdb-server`, and
+    GIL-released `db.sql()` in `locusdb-py` (plus SQL tests and `demo/app.py` Demo 5).
+
+### Changed
+
+- **ACORN-1 high-selectivity fix (`crates/locusdb-core/src/index/acorn.rs`)**
+  - Selectivity-aware eval/bridge budgets for `selectivity >= 0.30` and skipping 2-hop expansion
+    through already-evaluated matching bridge nodes.
+  - Re-measured on 10k × 768d (`bench_baselines.json`): 50% selectivity Recall@10 improved from
+    **0.2080 → 0.2790** (+34% relative), while 0.5% / 2.0% / 10.0% hold **1.0000 / 1.0000 / 0.9750**.
+- **CI portability fix (`crates/locusdb-core/src/storage/mod.rs`)**
+  - Gated `use std::io;` with `#[cfg(windows)]` to eliminate Ubuntu Linux `-D warnings` failure.
+- **Documentation**
+  - Updated `docs/ARCHITECTURE.md`, `docs/INTERVIEW_GUIDE.md` (24 Q&As), `docs/BENCHMARKS.md`,
+    `docs/LAUNCH_POST.md`, and `README.md` with SQL, distributed cluster, and v0.2.0 benchmarks.
+
 ## [0.1.0] — 2026-12-23
 
 Initial public release of LocusDB: an embeddable vector + hybrid search database
@@ -79,4 +121,5 @@ written from scratch in Rust.
 - `python demo/app.py`
 - `python demo/client_http_demo.py` against a live `locusdb-server`
 
+[0.2.0]: https://github.com/harsh020508/locusdb/releases/tag/v0.2.0
 [0.1.0]: https://github.com/harsh020508/locusdb/releases/tag/v0.1.0

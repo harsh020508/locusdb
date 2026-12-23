@@ -36,9 +36,9 @@ External 1M datasets (SIFT-1M, Cohere-1M) and BEIR are not yet downloaded on thi
 > • 10% selectivity: post-filter 0.0775 → LocusDB 0.9985
 >
 > Now head-to-head vs FAISS `IndexHNSWFlat` (10k × 768d, same HNSW config):
-> • 0.5% selectivity: FAISS 4× post-filter 0.0225 → LocusDB 1.0000 (2,198 QPS)
+> • 0.5% selectivity: FAISS 4× post-filter 0.0225 → LocusDB 1.0000 (3,631 QPS)
 > • 10% selectivity: FAISS 4× post-filter 0.3005 → LocusDB 0.9750
-> • 50% selectivity: honest loss — LocusDB ACORN-1 0.2080 vs FAISS 0.3655; fix documented
+> • 50% selectivity: improved 0.2080 → 0.2790 in v0.2.0 (still trails FAISS 0.3655; bitmap-union fix next)
 >
 > **Attach:** `docs/charts/filtered_recall_collapse.png` and `docs/charts/faiss_filtered_comparison.png`
 
@@ -56,8 +56,8 @@ External 1M datasets (SIFT-1M, Cohere-1M) and BEIR are not yet downloaded on thi
 > • AVX2+FMA SIMD vs scalar: 4.37× at 768d (0.1056 µs vs 0.4615 µs); 2.67×–4.37× across 64d–1536d
 > • SQ8: 4.00× memory savings (4.88 MB → 1.22 MB), Recall@10 1.0000 with FP32 rescoring
 > • Binary: 32.00× savings (0.15 MB), p50 0.644 ms, p99 0.771 ms, 1,589.2 QPS, Recall@10 0.4820 (128d)
-> • 768d LLM-scale (10k vectors): BQ1 32× slab (29.30 MB → 0.92 MB), rf=16 Recall@10 0.6835 @ 339.5 QPS; rf=32 Recall@10 0.8830 @ 267.2 QPS — matches FP32 ef=320 (0.8830) at 32× less quantized RAM
-> • 768d SQ8 4× slab (7.32 MB): Recall@10 0.4155 @ 686.3 QPS; FP32 ef=64: 0.4155 @ 595.0 QPS
+> • 768d LLM-scale (10k vectors): BQ1 32× slab (29.30 MB → 0.92 MB), rf=16 Recall@10 0.6835 @ 468.5 QPS; rf=32 Recall@10 0.8830 @ 300.9 QPS — matches FP32 ef=320 (0.8830) at 32× less quantized RAM
+> • 768d SQ8 4× slab (7.32 MB): Recall@10 0.4155 @ 788.3 QPS; FP32 ef=64: 0.4155 @ 774.8 QPS
 >
 > **Attach:** `docs/charts/simd_speedup.png` and `docs/charts/quantization_768d_llm.png`
 
@@ -66,8 +66,8 @@ External 1M datasets (SIFT-1M, Cohere-1M) and BEIR are not yet downloaded on thi
 > Hybrid nDCG@10 across intent types: RRF 0.6436–0.9054; ambiguous queries 0.9054 vs dense 1.0000 / BM25 0.3074.
 > Durability: 256 B torn WAL tail → 0 lost records, 6,000 verified (replay 3,651.44 ms, cold boot 4,058.86 ms).
 >
-> Code: Rust engine, PyO3 Python bindings (maturin, GIL released on search), HTTP + gRPC server. Pre-1.0, synthetic benchmarks disclosed.
-> [add repo link]
+> Code: Rust engine (v0.2.0) with pgvector-style SQL engine, consistent-hash sharding + WAL replication (`locusdb-cluster`), PyO3 Python bindings (maturin, GIL released on search), HTTP + gRPC server. Synthetic benchmarks disclosed.
+> https://github.com/harsh020508/locusdb
 >
 > **Attach:** `docs/charts/hybrid_ndcg.png`
 
@@ -105,10 +105,11 @@ Head-to-head vs FAISS `IndexHNSWFlat` on 10k × 768d (same HNSW config, exact Nu
 | 0.5% | 1.0000 | 0.0050 | 0.0225 |
 | 2.0% | 1.0000 | 0.0150 | 0.0775 |
 | 10.0% | 0.9750 | 0.1065 | 0.3005 |
-| 50.0% | 0.2080 | 0.3530 | 0.3655 |
+| 50.0% | 0.2790 | 0.3530 | 0.3655 |
 
-At 50% selectivity LocusDB trails FAISS post-filtering on this hard 768d corpus; the int64 range
-filter's per-value bitmap union and ACORN's fixed 2-hop budget are the measured causes.
+In v0.2.0, selectivity-aware ACORN-1 budgets lifted 50% selectivity Recall@10 from 0.2080 →
+0.2790 (+34% relative). It still trails FAISS post-filtering on this hard 768d corpus; the int64
+range filter's per-value bitmap union is the remaining measured bottleneck.
 
 **Problem 2 — Memory and latency.**
 - AVX2+FMA SIMD vs scalar dot product: 4.37× at 768d (0.1056 µs vs 0.4615 µs); 2.67×–4.37×
@@ -116,11 +117,11 @@ filter's per-value bitmap union and ACORN's fixed 2-hop budget are the measured 
 - Quantization (128d): FP32 4.88 MB / p50 1.335 ms / p99 4.376 ms / 625.6 QPS / Recall@10 0.9995;
   SQ8 1.22 MB (4.00×) / Recall@10 1.0000 with FP32 rescoring; Binary 0.15 MB (32.00×) /
   p50 0.644 ms / p99 0.771 ms / 1,589.2 QPS / Recall@10 0.4820.
-- Quantization (768d, 10k vectors): SQ8 7.32 MB (4.00×) / 0.4155 Recall@10 / 686.3 QPS;
-  BQ1 0.92 MB (32.00×) / rf=16 0.6835 Recall@10 @ 339.5 QPS / rf=32 0.8830 Recall@10 @ 267.2 QPS
+- Quantization (768d, 10k vectors): SQ8 7.32 MB (4.00×) / 0.4155 Recall@10 / 788.3 QPS;
+  BQ1 0.92 MB (32.00×) / rf=16 0.6835 Recall@10 @ 468.5 QPS / rf=32 0.8830 Recall@10 @ 300.9 QPS
   (matches FP32 `ef=320` control at 0.8830, 29.30 MB).
-- Unfiltered 10k × 768d HNSW: LocusDB 0.4155 Recall@10 at p50 1.337 ms / 695.7 QPS vs FAISS
-  0.3675 at p50 0.536 ms / 1,742.3 QPS; FAISS leads raw unfiltered speed and build time.
+- Unfiltered 10k × 768d HNSW: LocusDB 0.4155 Recall@10 at p50 1.223 ms / 790.2 QPS vs FAISS
+  0.3675 at p50 0.550 ms / 1,708.3 QPS; FAISS leads raw unfiltered speed and build time.
 
 **Also in the engine:** hybrid dense + BM25 retrieval with in-process RRF over shared filter
 bitmaps (nDCG@10 0.6436–0.9054 across query intents), CRC32-framed WAL with 0 lost records out
@@ -155,12 +156,13 @@ model and the ACORN-1 trade-offs.
 **AI / ML Infrastructure roles**
 
 - Built a from-scratch vector + hybrid retrieval engine (dense HNSW/ACORN-1 + BM25 with
-  Reciprocal Rank Fusion over shared filter bitmaps), exposed as a PyO3 Python SDK and a single
-  Rust HTTP/gRPC binary; measured **686 QPS SQ8 / 595 QPS FP32** on 10k × 768d embeddings.
+  Reciprocal Rank Fusion over shared filter bitmaps), plus a zero-dependency SQL engine and
+  consistent-hash sharded cluster with WAL replication, exposed as a PyO3 Python SDK and Rust
+  HTTP/gRPC binary; measured **788 QPS SQ8 / 775 QPS FP32** on 10k × 768d embeddings.
 - Benchmarked against FAISS `IndexHNSWFlat` on 10k × 768d LLM-scale vectors with exact NumPy
   ground truth: at 0.5%–10% filter selectivity LocusDB raises Recall@10 from **0.0225–0.3005 to
-  1.0000–0.9750**; at 50% selectivity documented a real loss (0.2080 vs 0.3655) with root causes
-  and fixes.
+  1.0000–0.9750**; at 50% selectivity improved **0.2080 → 0.2790** (vs 0.3655) with remaining
+  bitmap-union root cause documented.
 - Implemented 768d 1-bit binary quantization with oversampled FP32 rescoring: **32.00× smaller
-  quantized slab** (0.92 MB vs 29.30 MB) and **0.8830 Recall@10 at 267.2 QPS** with
+  quantized slab** (0.92 MB vs 29.30 MB) and **0.8830 Recall@10 at 300.9 QPS** with
   `rescore_factor=32`, matching an FP32 `ef=320` control (0.8830) at ~1/32 the quantized memory.

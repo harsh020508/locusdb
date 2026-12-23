@@ -23,12 +23,14 @@ pub mod collection;
 pub mod filter;
 pub mod index;
 pub mod simd;
+pub mod sql;
 pub mod storage;
 pub mod text;
 
 /// Common imports for downstream crates and tests.
 pub mod prelude {
     pub use crate::error::{LocusError, Result};
+    pub use crate::sql::{execute_sql, SqlResult, SqlRow, SqlValue};
     pub use crate::traits::{
         DistanceKernel, MetadataIndex, TextIndex, VectorIndex, VectorStorage, WalStorage,
     };
@@ -40,7 +42,9 @@ pub mod prelude {
     };
 }
 
+pub use collection::{Collection, LocusDb};
 pub use error::{LocusError, Result};
+pub use sql::{execute_sql, LocusDbSql, SqlResult, SqlRow, SqlValue};
 pub use traits::{
     DistanceKernel, MetadataIndex, TextIndex, VectorIndex, VectorStorage, WalStorage,
 };

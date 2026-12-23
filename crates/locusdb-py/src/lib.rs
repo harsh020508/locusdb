@@ -15,7 +15,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList};
 
 use locusdb_core::{
-    CollectionConfig, CollectionStats, FilterExpr, FusionStrategy, HnswConfig, Metadata,
+    sql, CollectionConfig, CollectionStats, FilterExpr, FusionStrategy, HnswConfig, Metadata,
     MetadataValue, Metric, PointRecord, QuantizationMode, SearchHit, SearchRequest, LocusError,
 };
 
@@ -128,6 +128,62 @@ fn metadata_to_py_dict(py: Python, metadata: &Metadata) -> PyResult<Py<PyDict>> 
         dict.set_item(k, metadata_value_to_py(py, v)?)?;
     }
     Ok(dict.unbind())
+}
+
+fn sql_value_to_py(py: Python, value: &sql::SqlValue) -> PyResult<PyObject> {
+    match value {
+        sql::SqlValue::Null => Ok(py.None()),
+        sql::SqlValue::Bool(b) => Ok(b.to_object(py)),
+        sql::SqlValue::Int(i) => Ok(i.to_object(py)),
+        sql::SqlValue::Float(f) => Ok(f.to_object(py)),
+        sql::SqlValue::String(s) => Ok(s.to_object(py)),
+        sql::SqlValue::Strings(items) => Ok(items.to_object(py)),
+        sql::SqlValue::Vector(v) => Ok(v.to_object(py)),
+        sql::SqlValue::Object(map) => {
+            let dict = PyDict::new_bound(py);
+            for (k, v) in map {
+                dict.set_item(k, sql_value_to_py(py, v)?)?;
+            }
+            Ok(dict.into())
+        }
+    }
+}
+
+fn sql_result_to_py(py: Python, result: sql::SqlResult) -> PyResult<PyObject> {
+    let dict = PyDict::new_bound(py);
+    match result {
+        sql::SqlResult::Collections { names } => {
+            dict.set_item("type", "collections")?;
+            dict.set_item("collections", names)?;
+        }
+        sql::SqlResult::Created { name } => {
+            dict.set_item("type", "created")?;
+            dict.set_item("collection", name)?;
+        }
+        sql::SqlResult::Dropped { name } => {
+            dict.set_item("type", "dropped")?;
+            dict.set_item("collection", name)?;
+        }
+        sql::SqlResult::Affected { count } => {
+            dict.set_item("type", "affected")?;
+            dict.set_item("count", count)?;
+        }
+        sql::SqlResult::Rows { columns, rows } => {
+            dict.set_item("type", "rows")?;
+            dict.set_item("columns", columns.clone())?;
+            let out_rows = PyList::empty_bound(py);
+            for row in rows {
+                let row_dict = PyDict::new_bound(py);
+                for col in &columns {
+                    let val = row.values.get(col).unwrap_or(&sql::SqlValue::Null);
+                    row_dict.set_item(col, sql_value_to_py(py, val)?)?;
+                }
+                out_rows.append(row_dict)?;
+            }
+            dict.set_item("rows", out_rows)?;
+        }
+    }
+    Ok(dict.into())
 }
 
 /// Parse Python filter dict into FilterExpr AST
@@ -326,6 +382,14 @@ impl PyLocusDb {
     fn drop_collection(&self, name: &str) -> PyResult<()> {
         self.inner.drop_collection(name).map_err(locus_err)?;
         Ok(())
+    }
+
+    /// Execute a SQL query (DDL/DML/SELECT) and return a native Python dict.
+    fn sql(&self, py: Python<'_>, query: &str) -> PyResult<PyObject> {
+        let result = py
+            .allow_threads(|| locusdb_core::sql::execute_sql(&self.inner, query))
+            .map_err(locus_err)?;
+        sql_result_to_py(py, result)
     }
 }
 
