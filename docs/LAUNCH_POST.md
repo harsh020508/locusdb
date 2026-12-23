@@ -36,9 +36,9 @@ External 1M datasets (SIFT-1M, Cohere-1M) and BEIR are not yet downloaded on thi
 > • 10% selectivity: post-filter 0.0775 → LocusDB 0.9985
 >
 > Now head-to-head vs FAISS `IndexHNSWFlat` (10k × 768d, same HNSW config):
-> • 0.5% selectivity: FAISS 4× post-filter 0.0225 → LocusDB 1.0000 (3,631 QPS)
+> • 0.5% selectivity: FAISS 4× post-filter 0.0225 → LocusDB 1.0000 (2,301 QPS)
 > • 10% selectivity: FAISS 4× post-filter 0.3005 → LocusDB 0.9750
-> • 50% selectivity: improved 0.2080 → 0.2790 in v0.2.0 (still trails FAISS 0.3655; bitmap-union fix next)
+> • 50% selectivity: v0.1.0 0.2080 → v0.2.0 0.2790 → v0.3.0 **0.5890** (beats FAISS 4× 0.3655 by +61%!)
 >
 > **Attach:** `docs/charts/filtered_recall_collapse.png` and `docs/charts/faiss_filtered_comparison.png`
 
@@ -66,7 +66,7 @@ External 1M datasets (SIFT-1M, Cohere-1M) and BEIR are not yet downloaded on thi
 > Hybrid nDCG@10 across intent types: RRF 0.6436–0.9054; ambiguous queries 0.9054 vs dense 1.0000 / BM25 0.3074.
 > Durability: 256 B torn WAL tail → 0 lost records, 6,000 verified (replay 3,651.44 ms, cold boot 4,058.86 ms).
 >
-> Code: Rust engine (v0.2.0) with pgvector-style SQL engine, consistent-hash sharding + WAL replication (`locusdb-cluster`), PyO3 Python bindings (maturin, GIL released on search), HTTP + gRPC server. Synthetic benchmarks disclosed.
+> Code: Rust engine (v0.3.0) with 3-regime cost-based planner, embedded Web Studio (`/studio`), pgvector-style SQL engine, consistent-hash sharding + WAL replication (`locusdb-cluster`), PyO3 Python bindings (maturin, GIL released on search), HTTP + gRPC server. Synthetic benchmarks disclosed.
 > https://github.com/harsh020508/locusdb
 >
 > **Attach:** `docs/charts/hybrid_ndcg.png`
@@ -105,11 +105,12 @@ Head-to-head vs FAISS `IndexHNSWFlat` on 10k × 768d (same HNSW config, exact Nu
 | 0.5% | 1.0000 | 0.0050 | 0.0225 |
 | 2.0% | 1.0000 | 0.0150 | 0.0775 |
 | 10.0% | 0.9750 | 0.1065 | 0.3005 |
-| 50.0% | 0.2790 | 0.3530 | 0.3655 |
+| 50.0% | 0.5890 | 0.3530 | 0.3655 |
 
-In v0.2.0, selectivity-aware ACORN-1 budgets lifted 50% selectivity Recall@10 from 0.2080 →
-0.2790 (+34% relative). It still trails FAISS post-filtering on this hard 768d corpus; the int64
-range filter's per-value bitmap union is the remaining measured bottleneck.
+In v0.3.0, upgrading to a 3-regime cost-based planner (`exact_bitmap_scan` < 5%, `acorn_1`
+5%–35%, `hnsw_oversampled_postfilter` ≥ 35%) lifted 50% selectivity Recall@10 from 0.2080
+(v0.1.0) → 0.2790 (v0.2.0) → **0.5890 (v0.3.0)**, beating FAISS 4× post-filtering across every
+tested selectivity. It also ships with an embedded zero-CDN dark-mode Web Studio at `/studio`.
 
 **Problem 2 — Memory and latency.**
 - AVX2+FMA SIMD vs scalar dot product: 4.37× at 768d (0.1056 µs vs 0.4615 µs); 2.67×–4.37×
@@ -161,8 +162,8 @@ model and the ACORN-1 trade-offs.
   HTTP/gRPC binary; measured **788 QPS SQ8 / 775 QPS FP32** on 10k × 768d embeddings.
 - Benchmarked against FAISS `IndexHNSWFlat` on 10k × 768d LLM-scale vectors with exact NumPy
   ground truth: at 0.5%–10% filter selectivity LocusDB raises Recall@10 from **0.0225–0.3005 to
-  1.0000–0.9750**; at 50% selectivity improved **0.2080 → 0.2790** (vs 0.3655) with remaining
-  bitmap-union root cause documented.
+  1.0000–0.9750**; at 50% selectivity improved **0.2080 → 0.2790 → 0.5890** (beating FAISS 4×
+  `0.3655` by +61% relative via a 3-regime planner) with remaining bitmap-union latency noted.
 - Implemented 768d 1-bit binary quantization with oversampled FP32 rescoring: **32.00× smaller
   quantized slab** (0.92 MB vs 29.30 MB) and **0.8830 Recall@10 at 300.9 QPS** with
   `rescore_factor=32`, matching an FP32 `ef=320` control (0.8830) at ~1/32 the quantized memory.

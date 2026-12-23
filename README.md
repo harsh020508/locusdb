@@ -17,18 +17,25 @@ p99**.
 
 [Architecture](./docs/ARCHITECTURE.md) · [WAL & Snapshot Format](./docs/WAL_FORMAT.md) · [Benchmarks](./docs/BENCHMARKS.md) · [Interview Guide](./docs/INTERVIEW_GUIDE.md) · [Contributing](./CONTRIBUTING.md)
 
-> Status: **v0.2.0**. Local benchmark results — 10k synthetic clustered vectors at 128d
+> Status: **v0.3.0**. Local benchmark results — 10k synthetic clustered vectors at 128d
 > (AVX2+FMA engine suite) and 768d (FAISS head-to-head baseline) — are published in
 > [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md), [`bench_results.json`](./bench_results.json),
 > and [`bench_baselines.json`](./bench_baselines.json).
+
+![LocusDB Studio — Embedded Web Console](./docs/charts/locusdb_studio.png)
 
 ---
 
 ## Why LocusDB
 
-- **Filtered search that does not lose recall.** Below 5% selectivity LocusDB scans the
-  surrogate bitmap exactly with SIMD kernels (recall 1.0); above 5% it runs ACORN-1
-  predicate-aware HNSW with 2-hop expansion and exact rescoring. The planner picks per query.
+- **Filtered search that does not lose recall.** A 3-regime cost-based planner picks the
+  right algorithm per query: exact SIMD bitmap scan below 5% selectivity (recall **1.0000**),
+  ACORN-1 predicate-aware 2-hop HNSW for 5%–35%, and oversampled HNSW post-filtering at ≥ 35%
+  selectivity (beating FAISS 4× post-filter at every tested selectivity on 10k × 768d).
+- **Embedded zero-dependency Web Studio (`/studio`).** Single-file dark-mode console embedded
+  directly in the `locusdb-server` binary via `include_str!` — SQL & hybrid workbench, live
+  3-regime plan inspector, 2D PCA vector space explorer, compaction/metrics inspector, and
+  cluster monitor. Zero external CDN calls.
 - **32× smaller working set when memory is tight.** One 64-byte-aligned `mmap` slab, plus SQ8
   (4×) and 1-bit binary quantization (32×). Finalists are rescored against the FP32 vectors, so
   quantization costs recall only on paper.
@@ -42,14 +49,15 @@ p99**.
 ## Architecture
 
 ```text
-   Python SDK (PyO3, maturin)           Axum HTTP / Tonic gRPC server
+   Python SDK (PyO3, maturin)    Axum HTTP (+ /studio) / Tonic gRPC
    GIL released during search                    │
                 └───────────────┬────────────────┘
                                 ▼
                  ┌─────────────────────────────┐
-                 │  Adaptive Query Planner     │
-                 │  s < 5%  → exact SIMD scan  │
-                 │  s ≥ 5%  → ACORN-1 HNSW     │
+                 │  3-Regime Adaptive Planner  │
+                 │  s <  5%   → exact SIMD     │
+                 │  5% ≤ s < 35% → ACORN-1     │
+                 │  s ≥ 35%  → oversampled HNSW│
                  └───────┬─────────────┬───────┘
                          ▼             ▼
               ┌────────────────┐  ┌──────────────┐
@@ -143,6 +151,9 @@ docker run --rm -p 8080:8080 -p 50051:50051 -v locusdb-data:/data locusdb
 ```
 
 The container starts `locusdb-server --data-dir /data --http-port 8080 --grpc-port 50051`.
+Open **`http://localhost:8080/studio`** for the embedded LocusDB Studio Web Console (SQL & hybrid
+workbench, 3-regime plan inspector via `/explain`, 2D PCA vector explorer via `/sample`, storage &
+compaction inspector, Prometheus metrics, and cluster monitor). `GET /` redirects to `/studio`.
 Health check: `GET /health` on `:8080`.
 
 ```bash
@@ -232,8 +243,9 @@ cargo run --release -p locusdb-server -- --data-dir ./data --http-port 8080 --gr
 | Capability | LocusDB | Notes |
 | --- | :---: | --- |
 | Dense ANN (HNSW) | ✅ | Configurable `M`, `ef_construction`, `ef_search` |
-| Filtered ANN (ACORN-1, 2-hop expansion) | ✅ | Predicate-aware traversal from 5% selectivity upward |
+| Filtered ANN (3-regime AdaptivePlanner) | ✅ | `<5%` exact SIMD scan, `5%–35%` ACORN-1 2-hop HNSW, `≥35%` oversampled HNSW post-filter |
 | Exact SIMD filtered scan | ✅ | Automatic below 5% selectivity; recall 1.0 |
+| Embedded Web Studio (`/studio`) | ✅ | Single-file zero-CDN dark-mode console embedded in `locusdb-server` via `include_str!` (`/explain`, `/sample`, SQL, 2D PCA, compaction, cluster monitor) |
 | Hybrid dense + BM25 with RRF | ✅ | One engine, shared filters, configurable branch weights |
 | Quantization: FP32 / SQ8 / 1-bit binary | ✅ | `fp32` / `sq8` / `binary`; 1× / 4× / 32×; exact oversampled rescoring |
 | Contiguous `mmap` vector slab | ✅ | 64-byte aligned rows, zero-copy snapshots |
@@ -281,33 +293,35 @@ Measured with [`scripts/bench_baselines.py`](./scripts/bench_baselines.py) again
 `M=16`, `efConstruction=200`, `efSearch=64`, exact NumPy ground truth; raw artifact
 [`bench_baselines.json`](./bench_baselines.json)).
 
-**Filtered search — LocusDB AdaptivePlanner vs FAISS `IndexHNSWFlat` post-filtering:**
+**Filtered search — LocusDB 3-regime AdaptivePlanner vs FAISS `IndexHNSWFlat` post-filtering:**
 
-| Selectivity | LocusDB Recall@10 | LocusDB p99 | FAISS top-k Recall@10 | FAISS 4× Recall@10 | FAISS 4× p99 |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 0.5% | **1.0000** | **0.395 ms** | 0.0050 | 0.0225 | 0.826 ms |
-| 2.0% | **1.0000** | 0.992 ms | 0.0150 | 0.0775 | 0.810 ms |
-| 10.0% | **0.9750** | 4.432 ms | 0.1065 | 0.3005 | 0.819 ms |
-| 50.0% | 0.2790 | 25.873 ms | 0.3530 | **0.3655** | 1.010 ms |
+| Selectivity | LocusDB Plan | LocusDB Recall@10 | LocusDB p99 | FAISS top-k Recall@10 | FAISS 4× Recall@10 | FAISS 4× p99 |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 0.5% | `exact_bitmap_scan` | **1.0000** | **0.862 ms** | 0.0050 | 0.0225 | 5.144 ms |
+| 2.0% | `exact_bitmap_scan` | **1.0000** | 3.183 ms | 0.0150 | 0.0775 | 2.581 ms |
+| 10.0% | `acorn_1` | **0.9750** | 10.417 ms | 0.1065 | 0.3005 | 4.265 ms |
+| 50.0% | `hnsw_oversampled_postfilter` | **0.5890** | 39.403 ms | 0.3530 | 0.3655 | **1.893 ms** |
 
-> In v0.2.0, selectivity-aware ACORN-1 budgets raised 50% selectivity Recall@10 on this hard
-> 768d corpus from **0.2080 → 0.2790** (+34% relative). It still trails FAISS post-filtering
-> (0.2790 vs 0.3655) because the `group_lt` range filter unions 5,000 per-distinct-value bitmaps
-> per query; see [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md#82-suite-b--filtered-search-locusdb-adaptiveplanner-vs-faiss-post-filtering).
+> **50% selectivity progression on 10k × 768d:** v0.1.0 ACORN-1 `0.2080` → v0.2.0 tuned ACORN-1
+> `0.2790` → **v0.3.0 3-regime `hnsw_oversampled_postfilter` `0.5890`**, beating FAISS 4×
+> (`0.3655`) by **+61% relative** (`+0.2235` absolute). LocusDB now beats FAISS 4× Recall@10 at
+> every tested selectivity (`0.5%`, `2.0%`, `10.0%`, `50.0%`). Latency at 50% reflects both
+> `ef_search=128` oversampling and the `group_lt` per-distinct-value bitmap union; see
+> [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md#82-suite-b--filtered-search-locusdb-adaptiveplanner-vs-faiss-post-filtering).
 
 **768d quantization sweep (same 10k × 768d corpus):**
 
 | Mode | Recall@10 | QPS | Quantized vector RAM | Compression |
 | --- | ---: | ---: | ---: | ---: |
-| FP32 (`ef=64`) | 0.4155 | 774.8 | 29.30 MB | 1.00× |
-| SQ8 (`rf=4`) | 0.4155 | **788.3** | 7.32 MB | **4.00×** |
-| BQ1 (`rf=16`) | 0.6835 | 468.5 | 0.92 MB | **32.00×** |
-| BQ1 (`rf=32`) | **0.8830** | 300.9 | 0.92 MB | **32.00×** |
+| FP32 (`ef=64`) | 0.4155 | 615.6 | 29.30 MB | 1.00× |
+| SQ8 (`rf=4`) | 0.4155 | **717.0** | 7.32 MB | **4.00×** |
+| BQ1 (`rf=16`) | 0.6835 | 417.5 | 0.92 MB | **32.00×** |
+| BQ1 (`rf=32`) | **0.8830** | 282.6 | 0.92 MB | **32.00×** |
 
-**Unfiltered HNSW (10k × 768d, `ef=64`):** LocusDB 0.4155 Recall@10 at p50 1.223 ms / 790.2 QPS
-(build 32.5 s) vs FAISS 0.3675 Recall@10 at p50 0.550 ms / 1,708.3 QPS (build 3.4 s). FAISS leads
-on raw unfiltered speed; LocusDB adds durability, SQL, distributed sharding/replication, filtered
-search, and hybrid BM25+RRF.
+**Unfiltered HNSW (10k × 768d, `ef=64`):** LocusDB 0.4155 Recall@10 at p50 1.238 ms / 787.6 QPS
+(build 41.5 s) vs FAISS 0.3675 Recall@10 at p50 0.565 ms / 1,706.2 QPS (build 3.4 s). FAISS leads
+on raw unfiltered speed; LocusDB adds durability, SQL, embedded Web Studio, distributed
+sharding/replication, filtered search, and hybrid BM25+RRF.
 
 ![FAISS Filtered Comparison](./docs/charts/faiss_filtered_comparison.png)
 

@@ -25,7 +25,7 @@ Design constraints:
 - **Predictable tail latency.** Bounded write batches, no stop-the-world compaction on the read
   path, and allocation-free query hot loops.
 
-Non-goals (v0.2): multi-writer Raft consensus, distributed transactions, SQL `JOIN`/`GROUP BY`, GPU kernels.
+Non-goals (v0.3): multi-writer Raft consensus, distributed transactions, SQL `JOIN`/`GROUP BY`, GPU kernels.
 
 ---
 
@@ -221,28 +221,47 @@ Measured effect (qualitative, reproduced in the harness): pre-filtered traversal
 selectivity visits ~4× fewer nodes than post-filtering but returns near-random neighbours,
 because it is searching a graph that no longer exists.
 
-### 4.3 LocusDB's answer: adaptive strategy selection
+### 4.3 LocusDB's answer: 3-regime cost-based adaptive strategy selection
 
-The planner resolves the filter to a `RoaringBitmap` **first**, then chooses between two
-strategies with genuinely different asymptotics. The crossover is selectivity-based and
-configurable, defaulting to **5%**.
+The planner (`crates/locusdb-core/src/filter/planner.rs`) resolves the filter to a
+`RoaringBitmap` **first**, computes exact selectivity `s = |B| / live_count`, and chooses across
+**three** execution regimes with distinct asymptotics. Both thresholds are configurable,
+defaulting to **5%** and **35%**.
 
 ```text
                        resolve filter -> bitmap B, s = |B| / live_count
-                                        │
-                ┌───────────────────────┴──────────────────────────┐
-                ▼                                                  ▼
-        s < 5%  (sparse)                                    s ≥ 5%  (dense)
-┌───────────────────────────────┐                  ┌───────────────────────────────┐
-│ EXACT SIMD BITMAP SCAN        │                  │ ACORN-1 PREDICATE-AWARE HNSW  │
-│ · exact filter via bitmap     │                  │ · predicate bitmask per hop   │
-│ · Roaring word-major bits     │                  │ · 2-hop neighbour expansion   │
-│ · gather rows from slab       │                  │ · keep rejected nodes as      │
-│ · AVX2/NEON dot/L2, 8–16 lane │                  │   *routing* nodes only        │
-│ · exact top-k, recall = 1.0   │                  │ · exact rescore of survivors  │
-└───────────────────────────────┘                  └───────────────────────────────┘
-        cost ≈ |B| · d · c_simd                          cost ≈ ef · d · c_graph · (1 + β/√s)
+                                            │
+            ┌───────────────────────────────┼───────────────────────────────┐
+            ▼                               ▼                               ▼
+     s < 5% (sparse)               5% ≤ s < 35% (mid)              s ≥ 35% (dense)
+┌───────────────────────┐   ┌───────────────────────────┐   ┌───────────────────────────┐
+│ EXACT SIMD BITMAP SCAN│   │ ACORN-1 FILTERED HNSW     │   │ OVERSAMPLED HNSW POSTFILTER│
+│ · Roaring bitmap iter │   │ · predicate bitmask/hop   │   │ · unfiltered HNSW beam    │
+│ · gather slab rows    │   │ · 2-hop neighbour expand  │   │ · oversample_k = 3*k/s    │
+│ · AVX2/NEON SIMD scan │   │ · non-matches as bridges  │   │ · scaled_ef <= 512        │
+│ · exact top-k, R=1.0  │   │ · exact rescore survivors │   │ · O(1) bitmap post-filter │
+└───────────────────────┘   └───────────────────────────┘   └───────────────────────────┘
+  cost ≈ |B|·d·c_simd         cost ≈ ef·d·c_g·(1+β/√s)        cost ≈ scaled_ef·d·c_graph
 ```
+
+`Collection::explain_search(&SearchRequest) -> Result<PlanExplanation>` exposes the selected
+plan, `dense_plan`, exact `selectivity`, `matched_count`, `total_live`, effective `ef_search`,
+and `quantization` mode without mutating state (served via `POST /v1/collections/:name/explain`).
+
+### 4.4 Embedded Web Studio (`/studio`)
+
+`locusdb-server` embeds a zero-external-CDN, single-file dark-mode web console
+(`crates/locusdb-server/static/studio.html`) directly into the compiled binary via `include_str!`.
+Served at `GET /studio` (`GET /` redirects to `/studio`), it uses:
+- `POST /v1/sql` for the SQL & Hybrid Workbench
+- `POST /v1/collections/:name/explain` + `POST /v1/collections/:name/search` for the live
+  3-regime Plan Inspector
+- `GET /v1/collections/:name/sample?limit=...` (backed by `Collection::sample_points`) for the
+  pure-JS 2D PCA Vector Space Explorer
+- `POST /v1/collections/:name/compact` and `GET /metrics` for Storage/Compaction and Prometheus
+  observability
+- `GET /internal/status` and `GET /internal/wal/watermark` for optional `locusdb-cluster` node
+  inspection
 
 #### Strategy A — exact SIMD bitmap scan (`s < 5%`)
 

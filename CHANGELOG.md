@@ -4,6 +4,46 @@ All notable changes to LocusDB are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] — 2026-12-23
+
+3-regime cost-based adaptive query planner (fixing the 50% selectivity regression
+to beat FAISS 4× across every tested selectivity) and embedded zero-CDN Web Studio.
+
+### Added
+
+- **3-regime cost-based planner (`crates/locusdb-core/src/filter/planner.rs`)**
+  - Regime 1 (`selectivity < 0.05`): `exact_bitmap_scan` (Recall@10 = `1.0000`).
+  - Regime 2 (`0.05 <= selectivity < 0.35`): `acorn_1` predicate-aware 2-hop HNSW.
+  - Regime 3 (`selectivity >= 0.35`): `hnsw_oversampled_postfilter` — unfiltered HNSW with
+    selectivity-scaled candidate/beam budget (`oversampling_budget`, `MAX_POSTFILTER_EF = 512`)
+    plus O(1) `RoaringBitmap` post-filtering and exact-scan fallback when `< k` survivors remain.
+- **Query explain & sampling APIs (`locusdb-core` & `locusdb-server`)**
+  - `Collection::explain_search(&SearchRequest) -> Result<PlanExplanation>` and
+    `Collection::sample_points(limit)` (capped at 1,000 live points).
+  - HTTP routes: `POST /v1/collections/:name/explain` and
+    `GET /v1/collections/:name/sample?limit=...`.
+- **Embedded LocusDB Studio Web Console (`crates/locusdb-server/static/studio.html`)**
+  - Single-file, zero-external-CDN, dark-mode web UI embedded directly into `locusdb-server`
+    via `include_str!` and served at `GET /studio` (`GET /` redirects to `/studio`).
+  - 4 interactive tabs: SQL & Hybrid Workbench (with live 3-regime Plan Inspector), 2D Vector
+    Space Explorer (pure-JS PCA projection + click-to-query neighbors), Storage & Compaction
+    Inspector (tombstone ratio, live compact, Prometheus `/metrics` dashboard), and Cluster
+    Monitor (`GET /internal/status` + `GET /internal/wal/watermark`).
+  - Captured live screenshot at `docs/charts/locusdb_studio.png`.
+
+### Changed
+
+- **50% selectivity Recall@10 vs FAISS (10k × 768d, `bench_baselines.json`)**
+  - Improved from `0.2080` (v0.1.0) → `0.2790` (v0.2.0) → **`0.5890` (v0.3.0)**, beating
+    FAISS 4× post-filter (`0.3655`) by **+61% relative** (`+0.2235` absolute). LocusDB now
+    beats FAISS 4× Recall@10 at every tested selectivity (`0.5%`, `2.0%`, `10.0%`, `50.0%`).
+  - Latency at 50% (`p50=25.73 ms`, `p99=39.40 ms`) remains higher than FAISS (`1.89 ms`) due to
+    wider `ef_search=128` beam and `group_lt` per-distinct-value bitmap union.
+- **Version bumped to `0.3.0`** across workspace `Cargo.toml`, `crates/locusdb-py/Cargo.toml`,
+  and `crates/locusdb-py/pyproject.toml`.
+- **Documentation updated**: `README.md`, `docs/BENCHMARKS.md`, `docs/ARCHITECTURE.md`,
+  `docs/INTERVIEW_GUIDE.md`, and `docs/LAUNCH_POST.md`.
+
 ## [0.2.0] — 2026-12-23
 
 Distributed sharding, LSN-ordered WAL replication, zero-dependency SQL engine,

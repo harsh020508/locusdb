@@ -618,11 +618,7 @@ pub fn run_filtered_search_benchmark(
             .collect::<Result<Vec<_>>>()?;
 
         let plan = planner.plan(Some(allowed.clone()), n, k);
-        let plan_label = match plan {
-            ExecutionPlan::ExactBitmapScan { .. } => "exact_bitmap_scan",
-            ExecutionPlan::AcornFilteredHnsw { .. } => "acorn_1",
-            ExecutionPlan::UnfilteredHnsw => "unfiltered_hnsw",
-        };
+        let plan_label = plan.plan_name();
 
         // Warmup both paths.
         for q in dataset.queries.iter().take(warmup_n) {
@@ -640,6 +636,31 @@ pub fn run_filtered_search_benchmark(
                 }
                 ExecutionPlan::AcornFilteredHnsw { candidates, .. } => {
                     black_box(hnsw.search_filtered(q, k, ef_search, candidates, &fp32_slab)?);
+                }
+                ExecutionPlan::OversampledHnswPostFilter {
+                    candidates,
+                    oversample_k,
+                    ef_search: scaled_ef,
+                    ..
+                } => {
+                    let fetch_k = (*oversample_k).max(k);
+                    let mut hits = hnsw.search(q, fetch_k, *scaled_ef, &fp32_slab)?;
+                    hits.retain(|(id, _)| {
+                        candidates.contains(*id) && !hnsw.tombstones().is_deleted(*id)
+                    });
+                    if hits.len() < k && (candidates.len() as usize) >= k {
+                        hits = BruteForceIndex::scan_bitmap(
+                            q,
+                            k,
+                            candidates,
+                            &fp32_slab,
+                            &kernel,
+                            hnsw.tombstones(),
+                        )?;
+                    } else {
+                        hits.truncate(k);
+                    }
+                    black_box(hits);
                 }
                 ExecutionPlan::UnfilteredHnsw => {
                     black_box(hnsw.search(q, k, ef_search, &fp32_slab)?);
@@ -680,6 +701,31 @@ pub fn run_filtered_search_benchmark(
                 )?,
                 ExecutionPlan::AcornFilteredHnsw { candidates, .. } => {
                     hnsw.search_filtered(q, k, ef_search, candidates, &fp32_slab)?
+                }
+                ExecutionPlan::OversampledHnswPostFilter {
+                    candidates,
+                    oversample_k,
+                    ef_search: scaled_ef,
+                    ..
+                } => {
+                    let fetch_k = (*oversample_k).max(k);
+                    let mut hits = hnsw.search(q, fetch_k, *scaled_ef, &fp32_slab)?;
+                    hits.retain(|(id, _)| {
+                        candidates.contains(*id) && !hnsw.tombstones().is_deleted(*id)
+                    });
+                    if hits.len() < k && (candidates.len() as usize) >= k {
+                        BruteForceIndex::scan_bitmap(
+                            q,
+                            k,
+                            candidates,
+                            &fp32_slab,
+                            &kernel,
+                            hnsw.tombstones(),
+                        )?
+                    } else {
+                        hits.truncate(k);
+                        hits
+                    }
                 }
                 ExecutionPlan::UnfilteredHnsw => hnsw.search(q, k, ef_search, &fp32_slab)?,
             };

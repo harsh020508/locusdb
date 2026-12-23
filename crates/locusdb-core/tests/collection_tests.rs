@@ -992,3 +992,259 @@ enum Op {
     Delete(ExternalId),
     Compact,
 }
+
+#[test]
+fn collection_explain_search_planner_regimes() {
+    let config = CollectionConfig {
+        name: "planner_explain".to_string(),
+        dimension: 16,
+        metric: Metric::L2,
+        filter_exact_threshold: 0.05,
+        hnsw: HnswConfig {
+            m: 16,
+            ef_construction: 100,
+            ef_search: 64,
+        },
+        ..CollectionConfig::default()
+    };
+    let collection = locusdb_core::collection::Collection::open(config).unwrap();
+
+    for i in 1..=4000_u64 {
+        let bucket = if i <= 120 {
+            0_i64 // 3% -> exact_bitmap_scan
+        } else if i <= 520 {
+            1_i64 // 10% -> acorn_1
+        } else if i <= 2520 {
+            2_i64 // 50% -> hnsw_oversampled_postfilter
+        } else {
+            3_i64
+        };
+        let mut rec = make_record(i, 16, "data");
+        rec.metadata
+            .insert("bucket".to_string(), MetadataValue::from(bucket));
+        collection.upsert(rec).unwrap();
+    }
+
+    let query = vec![0.25; 16];
+    let vector_req = |bucket: i64| SearchRequest {
+        vector: Some(query.clone()),
+        filter: Some(FilterExpr::eq("bucket", bucket)),
+        top_k: 10,
+        ..SearchRequest::default()
+    };
+
+    let exact = collection.explain_search(&vector_req(0)).unwrap();
+    assert_eq!(exact.plan, "exact_bitmap_scan");
+    assert_eq!(exact.dense_plan.as_deref(), Some("exact_bitmap_scan"));
+    assert_eq!(exact.matched_count, 120);
+    assert_eq!(exact.total_live, 4000);
+    assert!((exact.selectivity - 0.03).abs() < 1e-6);
+    assert_eq!(exact.ef_search, 64);
+    assert_eq!(exact.quantization, QuantizationMode::Fp32);
+
+    let acorn = collection.explain_search(&vector_req(1)).unwrap();
+    assert_eq!(acorn.plan, "acorn_1");
+    assert_eq!(acorn.matched_count, 400);
+    assert!((acorn.selectivity - 0.10).abs() < 1e-6);
+    assert_eq!(acorn.ef_search, 64);
+
+    let postfilter = collection.explain_search(&vector_req(2)).unwrap();
+    assert_eq!(postfilter.plan, "hnsw_oversampled_postfilter");
+    assert_eq!(postfilter.matched_count, 2000);
+    assert!((postfilter.selectivity - 0.50).abs() < 1e-6);
+    assert!(postfilter.ef_search >= 128);
+    assert!(postfilter.ef_search <= 512);
+
+    let unfiltered = collection
+        .explain_search(&SearchRequest {
+            vector: Some(query.clone()),
+            top_k: 10,
+            ..SearchRequest::default()
+        })
+        .unwrap();
+    assert_eq!(unfiltered.plan, "unfiltered_hnsw");
+    assert_eq!(unfiltered.matched_count, 4000);
+    assert!((unfiltered.selectivity - 1.0).abs() < 1e-6);
+
+    let bm25 = collection
+        .explain_search(&SearchRequest {
+            text: Some("document".to_string()),
+            top_k: 10,
+            ..SearchRequest::default()
+        })
+        .unwrap();
+    assert_eq!(bm25.plan, "bm25_only");
+    assert!(bm25.dense_plan.is_none());
+
+    let hybrid = collection
+        .explain_search(&SearchRequest {
+            vector: Some(query),
+            text: Some("document".to_string()),
+            filter: Some(FilterExpr::eq("bucket", 2_i64)),
+            top_k: 10,
+            ..SearchRequest::default()
+        })
+        .unwrap();
+    assert_eq!(hybrid.plan, "hybrid");
+    assert_eq!(
+        hybrid.dense_plan.as_deref(),
+        Some("hnsw_oversampled_postfilter")
+    );
+}
+
+#[test]
+fn collection_sample_points_skips_deleted_tombstones() {
+    let config = CollectionConfig::new("sample_points", 16);
+    let collection = locusdb_core::collection::Collection::open(config).unwrap();
+
+    for i in 1..=20_u64 {
+        collection.upsert(make_record(i, 16, "live")).unwrap();
+    }
+
+    // Upsert record 1 -> old slot becomes a tombstone, replaced with new payload.
+    let updated = PointRecord {
+        id: 1,
+        vector: vec![0.99; 16],
+        metadata: Metadata::new(),
+        text: Some("updated text".to_string()),
+    };
+    collection.upsert(updated).unwrap();
+
+    // Delete 3 live records.
+    for id in [2, 5, 9] {
+        assert!(collection.delete(id).unwrap());
+    }
+
+    let all = collection.sample_points(100);
+    assert_eq!(all.len(), 17);
+    let seen: std::collections::HashSet<u64> = all.iter().map(|rec| rec.id).collect();
+    assert_eq!(seen.len(), 17);
+    for id in [2, 5, 9] {
+        assert!(!seen.contains(&id));
+    }
+
+    let rec1 = all.iter().find(|rec| rec.id == 1).unwrap();
+    // Cosine collections store L2-normalized FP32 vectors in the slab.
+    assert_eq!(rec1.vector.len(), 16);
+    for &component in &rec1.vector {
+        assert!((component - 0.25).abs() < 1e-6);
+    }
+    assert_eq!(rec1.text.as_deref(), Some("updated text"));
+    for rec in &all {
+        let expected = collection.get(rec.id).unwrap().unwrap();
+        assert_eq!(rec.vector, expected.vector);
+        assert_eq!(rec.metadata, expected.metadata);
+        assert_eq!(rec.text, expected.text);
+    }
+
+    let limited = collection.sample_points(5);
+    assert_eq!(limited.len(), 5);
+    for rec in &limited {
+        assert!(seen.contains(&rec.id));
+    }
+    assert!(collection.sample_points(0).is_empty());
+}
+
+#[test]
+fn collection_50pct_selectivity_oversampled_postfilter_high_recall() {
+    let dim = 16;
+    let config = CollectionConfig {
+        name: "postfilter_50pct".to_string(),
+        dimension: dim,
+        metric: Metric::L2,
+        filter_exact_threshold: 0.05,
+        hnsw: HnswConfig {
+            m: 16,
+            ef_construction: 100,
+            ef_search: 64,
+        },
+        ..CollectionConfig::default()
+    };
+    let collection = locusdb_core::collection::Collection::open(config).unwrap();
+
+    // 20 well-separated clusters of 100 points each.
+    let centers: Vec<Vec<f32>> = (0..20)
+        .map(|c| {
+            (0..dim)
+                .map(|d| (c as f32 * 1.37 + d as f32 * 0.71).sin() * 2.0)
+                .collect()
+        })
+        .collect();
+
+    let mut records = Vec::with_capacity(2000);
+    for i in 1..=2000_u64 {
+        let cluster = (i % 20) as usize;
+        let vector: Vec<f32> = (0..dim)
+            .map(|d| centers[cluster][d] + ((i as usize * 31 + d * 17) as f32).sin() * 0.05)
+            .collect();
+        let mut metadata = Metadata::new();
+        metadata.insert("cluster".to_string(), MetadataValue::from(cluster as i64));
+        let rec = PointRecord {
+            id: i,
+            vector,
+            metadata,
+            text: Some(format!("point {i} in cluster {cluster}")),
+        };
+        records.push(rec.clone());
+        collection.upsert(rec).unwrap();
+    }
+
+    // 50% selectivity: clusters 0..10 => 1000 of 2000 points.
+    let filter = FilterExpr::lt("cluster", 10_i64);
+    let query = {
+        let target = records.iter().find(|r| r.id == 1007).unwrap();
+        target
+            .vector
+            .iter()
+            .map(|&v| v + 0.02)
+            .collect::<Vec<f32>>()
+    };
+
+    let request = SearchRequest {
+        vector: Some(query.clone()),
+        filter: Some(filter),
+        top_k: 10,
+        ..SearchRequest::default()
+    };
+
+    let explanation = collection.explain_search(&request).unwrap();
+    assert_eq!(explanation.plan, "hnsw_oversampled_postfilter");
+    assert_eq!(explanation.matched_count, 1000);
+    assert!((explanation.selectivity - 0.5).abs() < 1e-6);
+    assert_eq!(explanation.ef_search, 128);
+
+    // Exact filtered ground truth.
+    let mut truth: Vec<(u64, f32)> = records
+        .iter()
+        .filter(|r| match r.metadata.get("cluster") {
+            Some(MetadataValue::Int64(c)) => *c < 10,
+            _ => false,
+        })
+        .map(|r| {
+            let dist: f32 = r
+                .vector
+                .iter()
+                .zip(query.iter())
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum();
+            (r.id, dist)
+        })
+        .collect();
+    truth.sort_by(|a, b| a.1.total_cmp(&b.1));
+    truth.truncate(10);
+    let truth_ids: Vec<u64> = truth.iter().map(|(id, _)| *id).collect();
+
+    let hits = collection.search(&request).unwrap();
+    assert_eq!(hits.len(), 10);
+    for pair in hits.windows(2) {
+        assert!(pair[0].score >= pair[1].score);
+    }
+    let hit_ids: Vec<u64> = hits.iter().map(|h| h.id).collect();
+    let recall =
+        hit_ids.iter().filter(|id| truth_ids.contains(id)).count() as f64 / truth_ids.len() as f64;
+    println!("50%-selectivity post-filter Recall@10 = {recall:.4}");
+    assert!(
+        recall >= 0.85,
+        "50%-selectivity post-filter recall {recall:.2} < 0.85 (hits={hit_ids:?}, truth={truth_ids:?})"
+    );
+}

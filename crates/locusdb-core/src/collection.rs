@@ -10,7 +10,7 @@ use parking_lot::RwLock;
 use roaring::RoaringBitmap;
 
 use crate::error::{LocusError, Result};
-use crate::filter::planner::{AdaptivePlanner, ExecutionPlan};
+use crate::filter::planner::{AdaptivePlanner, ExecutionPlan, PlanExplanation};
 use crate::filter::RoaringMetadataIndex;
 use crate::index::{BruteForceIndex, HnswIndex};
 use crate::simd::dispatch::SimdDistanceKernel;
@@ -415,6 +415,43 @@ impl Collection {
         inner.search_internal(request)
     }
 
+    /// Explains the query plan that `search` would select for `request`.
+    pub fn explain_search(&self, request: &SearchRequest) -> Result<PlanExplanation> {
+        let inner = self.inner.read();
+        inner.explain_search_internal(request)
+    }
+
+    /// Samples up to `limit.min(1000)` live (non-tombstoned) point records.
+    pub fn sample_points(&self, limit: usize) -> Vec<PointRecord> {
+        let inner = self.inner.read();
+        let limit = limit.min(1000);
+        let mut samples = Vec::with_capacity(limit.min(inner.id_map.len()));
+
+        for (&external_id, &internal_id) in &inner.id_map {
+            if samples.len() >= limit {
+                break;
+            }
+            if inner.tombstones.contains(internal_id) {
+                continue;
+            }
+            let Some(vector) = inner.fp32_slab.get_vector(internal_id) else {
+                continue;
+            };
+            samples.push(PointRecord {
+                id: external_id,
+                vector: vector.to_vec(),
+                metadata: inner
+                    .metadata_store
+                    .get(&internal_id)
+                    .cloned()
+                    .unwrap_or_default(),
+                text: inner.text_store.get(&internal_id).cloned(),
+            });
+        }
+
+        samples
+    }
+
     /// Triggers manual compaction (purges tombstones, rebuilds indexes)
     pub fn compact(&self) -> Result<()> {
         let mut inner = self.inner.write();
@@ -606,18 +643,78 @@ impl CollectionInner {
         }))
     }
 
+    fn live_bitmap(&self) -> RoaringBitmap {
+        let mut live = RoaringBitmap::new();
+        for &id in self.id_map.values() {
+            if !self.tombstones.contains(id) {
+                live.insert(id);
+            }
+        }
+        live
+    }
+
+    fn explain_search_internal(&self, request: &SearchRequest) -> Result<PlanExplanation> {
+        request.validate(self.config.dimension)?;
+
+        let live_bitmap = self.live_bitmap();
+        let total_live = live_bitmap.len() as usize;
+        let filter_bitmap = if let Some(ref filter) = request.filter {
+            self.metadata_index.evaluate(filter)? & &live_bitmap
+        } else {
+            live_bitmap
+        };
+        let matched_count = filter_bitmap.len() as usize;
+        let selectivity = if total_live > 0 {
+            matched_count as f64 / total_live as f64
+        } else {
+            0.0
+        };
+        let base_ef = request.ef_search.unwrap_or(self.config.hnsw.ef_search);
+        let has_vector = request.vector.is_some();
+        let has_text = request.text.is_some();
+
+        let (plan, dense_plan, ef_search) = if !has_vector && has_text {
+            ("bm25_only".to_string(), None, base_ef)
+        } else {
+            let k = if has_vector && has_text {
+                request.top_k.saturating_mul(4).max(64)
+            } else {
+                request.top_k
+            };
+            let dense = if request.filter.is_some() {
+                self.planner
+                    .plan_with_ef(Some(filter_bitmap), total_live, k, base_ef)
+            } else {
+                ExecutionPlan::UnfilteredHnsw
+            };
+            let dense_name = dense.plan_name().to_string();
+            let effective_ef = match dense {
+                ExecutionPlan::OversampledHnswPostFilter { ef_search, .. } => ef_search,
+                _ => base_ef,
+            };
+            if has_vector && has_text {
+                ("hybrid".to_string(), Some(dense_name), effective_ef)
+            } else {
+                (dense_name.clone(), Some(dense_name), effective_ef)
+            }
+        };
+
+        Ok(PlanExplanation {
+            plan,
+            dense_plan,
+            selectivity,
+            matched_count,
+            total_live,
+            ef_search,
+            quantization: self.config.quantization,
+        })
+    }
+
     fn search_internal(&self, request: &SearchRequest) -> Result<Vec<SearchHit>> {
         request.validate(self.config.dimension)?;
 
         // Build live bitmap (non-tombstoned)
-        let all_internal_ids: Vec<InternalId> = self.id_map.values().copied().collect();
-        let mut live_bitmap = RoaringBitmap::new();
-        for &id in &all_internal_ids {
-            if !self.tombstones.contains(id) {
-                live_bitmap.insert(id);
-            }
-        }
-
+        let live_bitmap = self.live_bitmap();
         let total_live = live_bitmap.len() as usize;
 
         // Evaluate filter
@@ -662,82 +759,113 @@ impl CollectionInner {
 
         // Plan execution
         let plan = if request.filter.is_some() {
-            self.planner
-                .plan(Some(candidates.clone()), total_live, request.top_k)
+            self.planner.plan_with_ef(
+                Some(candidates.clone()),
+                total_live,
+                request.top_k,
+                ef_search,
+            )
         } else {
             ExecutionPlan::UnfilteredHnsw
         };
 
-        let results = match plan {
+        let results =
+            self.execute_dense_plan(query, &plan, request.top_k, ef_search, rescore_factor)?;
+
+        // Convert to SearchHits with scores
+        self.convert_to_search_hits(results, request, true)
+    }
+
+    fn rescore_and_truncate(&self, results: &mut Vec<(InternalId, f32)>, query: &[f32], k: usize) {
+        if self.config.quantization != QuantizationMode::Fp32 {
+            for (id, dist) in results.iter_mut() {
+                if let Some(vec) = self.fp32_slab.get_vector(*id) {
+                    *dist = self.kernel.distance(vec, query);
+                }
+            }
+            results.sort_by(|a, b| a.1.total_cmp(&b.1));
+        }
+        results.truncate(k);
+    }
+
+    fn execute_dense_plan(
+        &self,
+        query: &[f32],
+        plan: &ExecutionPlan,
+        k: usize,
+        ef_search: usize,
+        rescore_factor: usize,
+    ) -> Result<Vec<(InternalId, f32)>> {
+        match plan {
             ExecutionPlan::UnfilteredHnsw => {
                 // Standard HNSW search with oversampling for rescoring
                 let k_search = if self.config.quantization != QuantizationMode::Fp32 {
-                    request.top_k.saturating_mul(rescore_factor)
+                    k.saturating_mul(rescore_factor)
                 } else {
-                    request.top_k
+                    k
                 };
-
-                let mut candidates =
-                    self.hnsw
-                        .search(query, k_search, ef_search, &self.fp32_slab)?;
-
-                // Rescore with FP32 if quantized
-                if self.config.quantization != QuantizationMode::Fp32 {
-                    for (id, dist) in &mut candidates {
-                        if let Some(vec) = self.fp32_slab.get_vector(*id) {
-                            *dist = self.kernel.distance(vec, query);
-                        }
-                    }
-                    candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
-                    candidates.truncate(request.top_k);
-                }
-
-                candidates
+                let mut results = self
+                    .hnsw
+                    .search(query, k_search, ef_search, &self.fp32_slab)?;
+                self.rescore_and_truncate(&mut results, query, k);
+                Ok(results)
             }
-            ExecutionPlan::ExactBitmapScan { candidates, .. } => {
-                // Brute-force scan over filtered candidates
-                BruteForceIndex::scan_bitmap(
-                    query,
-                    request.top_k,
-                    &candidates,
-                    &self.fp32_slab,
-                    &self.kernel,
-                    self.hnsw.tombstones(),
-                )?
-            }
+            ExecutionPlan::ExactBitmapScan { candidates, .. } => BruteForceIndex::scan_bitmap(
+                query,
+                k,
+                candidates,
+                &self.fp32_slab,
+                &self.kernel,
+                self.hnsw.tombstones(),
+            ),
             ExecutionPlan::AcornFilteredHnsw { candidates, .. } => {
                 // ACORN-1 filtered search with oversampling
                 let k_search = if self.config.quantization != QuantizationMode::Fp32 {
-                    request.top_k.saturating_mul(rescore_factor)
+                    k.saturating_mul(rescore_factor)
                 } else {
-                    request.top_k
+                    k
                 };
-
                 let mut results = self.hnsw.search_filtered(
                     query,
                     k_search,
                     ef_search,
-                    &candidates,
+                    candidates,
                     &self.fp32_slab,
                 )?;
+                self.rescore_and_truncate(&mut results, query, k);
+                Ok(results)
+            }
+            ExecutionPlan::OversampledHnswPostFilter {
+                candidates,
+                oversample_k,
+                ef_search: scaled_ef,
+                ..
+            } => {
+                // Fast unfiltered HNSW with a selectivity-scaled candidate budget,
+                // followed by O(1) RoaringBitmap post-filtering.
+                let fetch_k = (*oversample_k).max(k);
+                let mut results = self
+                    .hnsw
+                    .search(query, fetch_k, *scaled_ef, &self.fp32_slab)?;
+                results
+                    .retain(|(id, _)| candidates.contains(*id) && !self.tombstones.contains(*id));
 
-                // Rescore with FP32 if quantized
-                if self.config.quantization != QuantizationMode::Fp32 {
-                    for (id, dist) in &mut results {
-                        if let Some(vec) = self.fp32_slab.get_vector(*id) {
-                            *dist = self.kernel.distance(vec, query);
-                        }
-                    }
-                    results.sort_by(|a, b| a.1.total_cmp(&b.1));
-                    results.truncate(request.top_k);
+                // Guarantee full results whenever enough matching documents exist.
+                if results.len() < k && (candidates.len() as usize) >= k {
+                    return BruteForceIndex::scan_bitmap(
+                        query,
+                        k,
+                        candidates,
+                        &self.fp32_slab,
+                        &self.kernel,
+                        self.hnsw.tombstones(),
+                    );
                 }
 
-                results
+                self.rescore_and_truncate(&mut results, query, k);
+                Ok(results)
             }
-        };
-
-        // Convert to SearchHits with scores
-        self.convert_to_search_hits(results, request, true)
+        }
     }
 
     fn search_text_only(
@@ -773,65 +901,13 @@ impl CollectionInner {
         let dense_k = request.top_k.saturating_mul(4).max(64);
         let plan = if request.filter.is_some() {
             self.planner
-                .plan(Some(candidates.clone()), total_live, dense_k)
+                .plan_with_ef(Some(candidates.clone()), total_live, dense_k, ef_search)
         } else {
             ExecutionPlan::UnfilteredHnsw
         };
 
-        let dense_results = match plan {
-            ExecutionPlan::UnfilteredHnsw => {
-                let k_search = if self.config.quantization != QuantizationMode::Fp32 {
-                    dense_k.saturating_mul(rescore_factor)
-                } else {
-                    dense_k
-                };
-                let mut res = self
-                    .hnsw
-                    .search(query_vec, k_search, ef_search, &self.fp32_slab)?;
-                if self.config.quantization != QuantizationMode::Fp32 {
-                    for (id, dist) in &mut res {
-                        if let Some(vec) = self.fp32_slab.get_vector(*id) {
-                            *dist = self.kernel.distance(vec, query_vec);
-                        }
-                    }
-                    res.sort_by(|a, b| a.1.total_cmp(&b.1));
-                    res.truncate(dense_k);
-                }
-                res
-            }
-            ExecutionPlan::ExactBitmapScan { candidates, .. } => BruteForceIndex::scan_bitmap(
-                query_vec,
-                dense_k,
-                &candidates,
-                &self.fp32_slab,
-                &self.kernel,
-                self.hnsw.tombstones(),
-            )?,
-            ExecutionPlan::AcornFilteredHnsw { candidates, .. } => {
-                let k_search = if self.config.quantization != QuantizationMode::Fp32 {
-                    dense_k.saturating_mul(rescore_factor)
-                } else {
-                    dense_k
-                };
-                let mut res = self.hnsw.search_filtered(
-                    query_vec,
-                    k_search,
-                    ef_search,
-                    &candidates,
-                    &self.fp32_slab,
-                )?;
-                if self.config.quantization != QuantizationMode::Fp32 {
-                    for (id, dist) in &mut res {
-                        if let Some(vec) = self.fp32_slab.get_vector(*id) {
-                            *dist = self.kernel.distance(vec, query_vec);
-                        }
-                    }
-                    res.sort_by(|a, b| a.1.total_cmp(&b.1));
-                    res.truncate(dense_k);
-                }
-                res
-            }
-        };
+        let dense_results =
+            self.execute_dense_plan(query_vec, &plan, dense_k, ef_search, rescore_factor)?;
 
         // Run sparse search (oversample)
         let sparse_k = request.top_k.saturating_mul(4).max(64);
