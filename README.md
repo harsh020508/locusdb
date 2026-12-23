@@ -1,5 +1,10 @@
 # LocusDB
 
+[![CI](https://github.com/harsh020508/locusdb/actions/workflows/ci.yml/badge.svg)](https://github.com/harsh020508/locusdb/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Rust 1.83+](https://img.shields.io/badge/Rust-1.83%2B-orange.svg)](https://www.rust-lang.org)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](https://www.python.org)
+
 **A high-performance, concurrent vector and hybrid search database written from scratch in Rust.**
 
 In mathematics, a *locus* is **the set of all points satisfying a given condition** — which is
@@ -10,12 +15,13 @@ Embeddable in Python, deployable as a single binary, built for the two workloads
 most vector databases: **filtered ANN at low selectivity** and **memory-bound recall at a stable
 p99**.
 
-[Architecture](./docs/ARCHITECTURE.md) · [WAL & Snapshot Format](./docs/WAL_FORMAT.md) · [Benchmarks](./docs/BENCHMARKS.md)
+[Architecture](./docs/ARCHITECTURE.md) · [WAL & Snapshot Format](./docs/WAL_FORMAT.md) · [Benchmarks](./docs/BENCHMARKS.md) · [Interview Guide](./docs/INTERVIEW_GUIDE.md) · [Contributing](./CONTRIBUTING.md)
 
-> Status: pre-1.0, under active implementation. Local WP-7 benchmark results (10k synthetic
-> clustered vectors, 128d, AVX2+FMA) are published in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md)
-> and [`bench_results.json`](./bench_results.json); API snippets show the target v1 surface and
-> the exact signatures live in the crate docs.
+> Status: pre-1.0, under active implementation. Local benchmark results — 10k synthetic
+> clustered vectors at 128d (AVX2+FMA engine suite) and 768d (FAISS head-to-head baseline) — are
+> published in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md),
+> [`bench_results.json`](./bench_results.json), and [`bench_baselines.json`](./bench_baselines.json).
+> API snippets show the target v1 surface and the exact signatures live in the crate docs.
 
 ---
 
@@ -49,7 +55,7 @@ p99**.
                          ▼             ▼
               ┌────────────────┐  ┌──────────────┐
               │ HNSW / ACORN-1 │  │ BM25 Index   │
-              │ SQ8 / BQ1 codes│  │ WAND postings│
+              │ SQ8 / BQ1 codes│  │ posting lists│
               └───────┬────────┘  └──────┬───────┘
                       └────────┬─────────┘
                                ▼
@@ -143,8 +149,8 @@ Health check: `GET /health` on `:8080`.
 ```bash
 curl -s http://localhost:8080/health
 
-# Target v1 route; request body is the serialized SearchRequest
-curl -s http://localhost:8080/v1/collections/demo/query \
+# Actual route; request body is the serialized SearchRequest
+curl -s http://localhost:8080/v1/collections/demo/search \
   -H 'content-type: application/json' \
   -d '{
     "vector": [0.12, 0.18, 0.28, 0.42],
@@ -181,7 +187,7 @@ cargo run --release -p locusdb-server -- --data-dir ./data --http-port 8080 --gr
 | Immutable snapshots + atomic manifest | ✅ | Readers keep the old generation until they drain |
 | Embedded Python SDK (PyO3) | ✅ | PyO3 0.22, `maturin`, Python ≥ 3.9; GIL released during search and ingest |
 | HTTP (Axum) + gRPC (Tonic) server | ✅ | Single binary, shared engine |
-| SIMD kernels | ✅ | AVX2 / AVX-512 / NEON / scalar fallback |
+| SIMD kernels | ✅ | AVX2+FMA / NEON / scalar fallback (runtime dispatch) |
 | Metadata filtering | ✅ | Categorical, numeric range, set membership, boolean conjunctions |
 | Tombstone deletes | ✅ | Liveness `RoaringBitmap`, reclaim at next generation |
 | Distributed sharding / replication | ❌ | Not in v1 |
@@ -214,6 +220,43 @@ are in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md) and [`bench_results.json`](.
 
 ![Filtered Search Recall Collapse](./docs/charts/filtered_recall_collapse.png)
 
+### Head-to-head vs FAISS and 768d LLM-scale results
+
+Measured with [`scripts/bench_baselines.py`](./scripts/bench_baselines.py) against
+`faiss-cpu 1.16.1` on `synthetic_clustered_10000x768` (10,000 vectors, 768d, Cosine, 200 queries,
+`M=16`, `efConstruction=200`, `efSearch=64`, exact NumPy ground truth; raw artifact
+[`bench_baselines.json`](./bench_baselines.json)).
+
+**Filtered search — LocusDB AdaptivePlanner vs FAISS `IndexHNSWFlat` post-filtering:**
+
+| Selectivity | LocusDB Recall@10 | LocusDB p99 | FAISS top-k Recall@10 | FAISS 4× Recall@10 | FAISS 4× p99 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.5% | **1.0000** | 1.178 ms | 0.0050 | 0.0225 | 0.859 ms |
+| 2.0% | **1.0000** | 0.761 ms | 0.0150 | 0.0775 | 1.056 ms |
+| 10.0% | **0.9750** | 4.472 ms | 0.1065 | 0.3005 | 0.895 ms |
+| 50.0% | 0.2080 | 24.341 ms | 0.3530 | **0.3655** | 1.039 ms |
+
+> At 50% selectivity LocusDB's ACORN-1 path trails FAISS post-filtering (0.2080 vs 0.3655) on
+> this hard 768d corpus; the `group_lt` range filter and fixed ACORN budget are the measured
+> causes, documented in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md#82-suite-b--filtered-search-locusdb-adaptiveplanner-vs-faiss-post-filtering).
+
+**768d quantization sweep (same 10k × 768d corpus):**
+
+| Mode | Recall@10 | QPS | Quantized vector RAM | Compression |
+| --- | ---: | ---: | ---: | ---: |
+| FP32 (`ef=64`) | 0.4155 | 595.0 | 29.30 MB | 1.00× |
+| SQ8 (`rf=4`) | 0.4155 | **686.3** | 7.32 MB | **4.00×** |
+| BQ1 (`rf=16`) | 0.6835 | 339.5 | 0.92 MB | **32.00×** |
+| BQ1 (`rf=32`) | **0.8830** | 267.2 | 0.92 MB | **32.00×** |
+
+**Unfiltered HNSW (10k × 768d, `ef=64`):** LocusDB 0.4155 Recall@10 at p50 1.337 ms / 695.7 QPS
+(build 35.8 s) vs FAISS 0.3675 Recall@10 at p50 0.536 ms / 1,742.3 QPS (build 5.0 s). FAISS leads
+on raw unfiltered speed; LocusDB adds durability, filtered search, and hybrid BM25+RRF.
+
+![FAISS Filtered Comparison](./docs/charts/faiss_filtered_comparison.png)
+
+![768d Quantization Sweep](./docs/charts/quantization_768d_llm.png)
+
 ---
 
 ## Documentation
@@ -222,7 +265,12 @@ are in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md) and [`bench_results.json`](.
 | --- | --- |
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | System design, filtered-search collapse, memory & p99 latency, concurrency, trade-offs, interview Q&A |
 | [`docs/WAL_FORMAT.md`](./docs/WAL_FORMAT.md) | Byte-level WAL frame layout, payload encodings, snapshot header/slab, crash recovery state machine |
-| [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md) | Datasets, metrics, methodology, result tables, regression gates |
+| [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md) | Datasets, metrics, methodology, 128d and 768d results, FAISS baseline, regression gates |
+| [`docs/INTERVIEW_GUIDE.md`](./docs/INTERVIEW_GUIDE.md) | Code-grounded interview prep: pitches, codebase map, 20 Q&As, resume bullets |
+| [`docs/LAUNCH_POST.md`](./docs/LAUNCH_POST.md) | Launch thread, LinkedIn post, resume bullets |
+| [`CHANGELOG.md`](./CHANGELOG.md) | Release history |
+| [`CONTRIBUTING.md`](./CONTRIBUTING.md) | Architecture map, dev setup, checks, PR checklist |
+| [`demo/client_http_demo.py`](./demo/client_http_demo.py) | Zero-dependency stdlib HTTP client demo |
 
 ---
 
@@ -234,9 +282,15 @@ crates/
 ├── locusdb-py        PyO3 bindings (maturin; excluded from default workspace)
 ├── locusdb-server    Axum HTTP + Tonic gRPC server binary
 └── locusdb-bench     Benchmark and recall harness
-docs/               Architecture, WAL format, benchmarks
+docs/               Architecture, WAL format, benchmarks, interview guide, charts
+scripts/            Benchmark plots, dataset downloader, FAISS baseline suite
+demo/               Python SDK demo and HTTP client demo
 .github/workflows/  CI (Linux + Windows)
 ```
+
+## License
+
+MIT — see [`LICENSE`](./LICENSE). Contributions welcome; see [`CONTRIBUTING.md`](./CONTRIBUTING.md).
 
 ---
 

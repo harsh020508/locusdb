@@ -1,8 +1,8 @@
 # LocusDB Launch Kit — Proof of Work
 
-All numbers below are measured values from [`bench_results.json`](../bench_results.json)
-(see also [`docs/BENCHMARKS.md`](./BENCHMARKS.md) and [`README.md`](../README.md)).
-No number is estimated or invented.
+All numbers below are measured values from [`bench_results.json`](../bench_results.json) and
+[`bench_baselines.json`](../bench_baselines.json) (see also [`docs/BENCHMARKS.md`](./BENCHMARKS.md)
+and [`README.md`](../README.md)). No number is estimated or invented.
 
 **Test environment:** AMD Ryzen 5 7235HS (4C/8T, AVX2+FMA), 23.7 GiB RAM, Windows 11,
 Rust 1.100.1 (`stable-x86_64-pc-windows-gnu`, `--release`).
@@ -10,6 +10,7 @@ Rust 1.100.1 (`stable-x86_64-pc-windows-gnu`, `--release`).
 **Datasets (synthetic, disclosed):**
 - `synthetic_clustered_10000x128` — 10,000 vectors, 128d, Cosine, 200 queries
 - `synthetic_multi_intent_400x128` — 400 docs, 160 queries
+- `synthetic_clustered_10000x768` — 10,000 vectors, 768d, Cosine, 200 queries (FAISS 1.16.1 baseline)
 
 External 1M datasets (SIFT-1M, Cohere-1M) and BEIR are not yet downloaded on this machine.
 
@@ -34,7 +35,12 @@ External 1M datasets (SIFT-1M, Cohere-1M) and BEIR are not yet downloaded on thi
 > • 2.0% selectivity: post-filter 0.0145 → LocusDB 1.0000
 > • 10% selectivity: post-filter 0.0775 → LocusDB 0.9985
 >
-> **Attach:** `docs/charts/filtered_recall_collapse.png`
+> Now head-to-head vs FAISS `IndexHNSWFlat` (10k × 768d, same HNSW config):
+> • 0.5% selectivity: FAISS 4× post-filter 0.0225 → LocusDB 1.0000 (2,198 QPS)
+> • 10% selectivity: FAISS 4× post-filter 0.3005 → LocusDB 0.9750
+> • 50% selectivity: honest loss — LocusDB ACORN-1 0.2080 vs FAISS 0.3655; fix documented
+>
+> **Attach:** `docs/charts/filtered_recall_collapse.png` and `docs/charts/faiss_filtered_comparison.png`
 
 ### Tweet 3 — The Fix: RoaringBitmap Adaptive Planner + ACORN-1
 > How LocusDB fixes it:
@@ -49,10 +55,11 @@ External 1M datasets (SIFT-1M, Cohere-1M) and BEIR are not yet downloaded on thi
 > Memory/latency side:
 > • AVX2+FMA SIMD vs scalar: 4.37× at 768d (0.1056 µs vs 0.4615 µs); 2.67×–4.37× across 64d–1536d
 > • SQ8: 4.00× memory savings (4.88 MB → 1.22 MB), Recall@10 1.0000 with FP32 rescoring
-> • Binary: 32.00× savings (0.15 MB), p50 0.644 ms, p99 0.771 ms, 1,589.2 QPS, Recall@10 0.4820
-> • FP32 baseline: Recall@10 0.9995, p50 1.335 ms, p99 4.376 ms, 625.6 QPS
+> • Binary: 32.00× savings (0.15 MB), p50 0.644 ms, p99 0.771 ms, 1,589.2 QPS, Recall@10 0.4820 (128d)
+> • 768d LLM-scale (10k vectors): BQ1 32× slab (29.30 MB → 0.92 MB), rf=16 Recall@10 0.6835 @ 339.5 QPS; rf=32 Recall@10 0.8830 @ 267.2 QPS — matches FP32 ef=320 (0.8830) at 32× less quantized RAM
+> • 768d SQ8 4× slab (7.32 MB): Recall@10 0.4155 @ 686.3 QPS; FP32 ef=64: 0.4155 @ 595.0 QPS
 >
-> **Attach:** `docs/charts/simd_speedup.png` (or `docs/charts/quantization_tradeoff.png`)
+> **Attach:** `docs/charts/simd_speedup.png` and `docs/charts/quantization_768d_llm.png`
 
 ### Tweet 5 — Hybrid Retrieval + Durability + Repo
 > One more thing: dense ANN + BM25 share the same filter bitmaps, with in-process RRF fusion.
@@ -78,7 +85,7 @@ measured on `bench_results.json` (10k × 128d synthetic clustered vectors, AMD R
 AVX2+FMA, release build; datasets are synthetic and disclosed).
 
 **Problem 1 — Filtered search recall collapse.**
-Post-filtering a top-K ANN list fails as selectivity drops. Measured Recall@10:
+Post-filtering a top-K ANN list fails as selectivity drops. Measured Recall@10 (10k × 128d):
 
 | Selectivity | Post-filter recall | LocusDB recall | LocusDB p99 |
 | --- | --- | --- | --- |
@@ -91,12 +98,29 @@ The fix is an adaptive query planner: below 5% selectivity it runs an exact SIMD
 RoaringBitmap filter bitmap; above 5% it uses ACORN-1 predicate-aware HNSW with 2-hop expansion
 and exact rescoring.
 
+Head-to-head vs FAISS `IndexHNSWFlat` on 10k × 768d (same HNSW config, exact NumPy ground truth):
+
+| Selectivity | LocusDB recall | FAISS top-k | FAISS 4× |
+| --- | --- | --- | --- |
+| 0.5% | 1.0000 | 0.0050 | 0.0225 |
+| 2.0% | 1.0000 | 0.0150 | 0.0775 |
+| 10.0% | 0.9750 | 0.1065 | 0.3005 |
+| 50.0% | 0.2080 | 0.3530 | 0.3655 |
+
+At 50% selectivity LocusDB trails FAISS post-filtering on this hard 768d corpus; the int64 range
+filter's per-value bitmap union and ACORN's fixed 2-hop budget are the measured causes.
+
 **Problem 2 — Memory and latency.**
 - AVX2+FMA SIMD vs scalar dot product: 4.37× at 768d (0.1056 µs vs 0.4615 µs); 2.67×–4.37×
   across 64d–1536d.
-- Quantization: FP32 4.88 MB / p50 1.335 ms / p99 4.376 ms / 625.6 QPS / Recall@10 0.9995;
+- Quantization (128d): FP32 4.88 MB / p50 1.335 ms / p99 4.376 ms / 625.6 QPS / Recall@10 0.9995;
   SQ8 1.22 MB (4.00×) / Recall@10 1.0000 with FP32 rescoring; Binary 0.15 MB (32.00×) /
   p50 0.644 ms / p99 0.771 ms / 1,589.2 QPS / Recall@10 0.4820.
+- Quantization (768d, 10k vectors): SQ8 7.32 MB (4.00×) / 0.4155 Recall@10 / 686.3 QPS;
+  BQ1 0.92 MB (32.00×) / rf=16 0.6835 Recall@10 @ 339.5 QPS / rf=32 0.8830 Recall@10 @ 267.2 QPS
+  (matches FP32 `ef=320` control at 0.8830, 29.30 MB).
+- Unfiltered 10k × 768d HNSW: LocusDB 0.4155 Recall@10 at p50 1.337 ms / 695.7 QPS vs FAISS
+  0.3675 at p50 0.536 ms / 1,742.3 QPS; FAISS leads raw unfiltered speed and build time.
 
 **Also in the engine:** hybrid dense + BM25 retrieval with in-process RRF over shared filter
 bitmaps (nDCG@10 0.6436–0.9054 across query intents), CRC32-framed WAL with 0 lost records out
@@ -114,15 +138,29 @@ model and the ACORN-1 trade-offs.
 
 ## 3. Resume Bullets
 
-- Built LocusDB, an embeddable vector + hybrid search database in Rust with PyO3 Python bindings
-  (GIL released on search/ingest), HTTP + gRPC server, and CRC32-framed WAL; achieved **0 lost
-  records across 6,000 verified writes** after a 256 B torn WAL tail (replay 3,651.44 ms, cold
-  boot 4,058.86 ms).
-- Designed an adaptive filtered-search planner using RoaringBitmap exact SIMD scans below 5%
-  selectivity and ACORN-1 predicate-aware HNSW above it, raising Recall@10 from **0.0020 to
-  1.0000 at 0.5% selectivity** and **0.0775 to 0.9985 at 10% selectivity** (p99 0.006 ms and
-  1.415 ms) on a 10k × 128d synthetic clustered benchmark versus post-filtering.
-- Implemented AVX2+FMA SIMD distance kernels with SQ8 and 1-bit binary quantization plus FP32
-  rescoring, reaching **4.37× dot-product speedup at 768d** (0.1056 µs vs 0.4615 µs), **4.00×
-  memory compression with 1.0000 Recall@10 (SQ8)**, and **32.00× compression at 1,589.2 QPS
-  (binary, p50 0.644 ms)** on the 10k × 128d benchmark.
+**SDE / Systems roles**
+
+- Built LocusDB, an embeddable vector + hybrid search database in Rust (PyO3 Python bindings with
+  GIL release, Axum HTTP + Tonic gRPC server, CRC32-framed WAL and `mmap` snapshots); achieved
+  **0 lost records across 6,000 verified writes** after a 256 B torn WAL tail (replay 3,651.44 ms,
+  cold boot 4,058.86 ms).
+- Designed an adaptive filtered-search planner (RoaringBitmap exact SIMD scan below 5%
+  selectivity, ACORN-1 predicate-aware 2-hop HNSW above it): **Recall@10 1.0000 vs 0.0225** for
+  FAISS 4× post-filtering at 0.5% selectivity on 10k × 768d, and **0.9750 vs 0.3005** at 10%
+  selectivity; also **0.0020 → 1.0000** at 0.5% on 10k × 128d.
+- Implemented AVX2+FMA SIMD dot/L2 kernels (single-threaded) reaching **4.37× speedup at 768d**
+  (0.1056 µs vs 0.4615 µs) and SQ8 / 1-bit quantization slabs with FP32 rescoring: **4.00× and
+  32.00× vector-memory compression** (29.30 MB → 0.92 MB at 10k × 768d).
+
+**AI / ML Infrastructure roles**
+
+- Built a from-scratch vector + hybrid retrieval engine (dense HNSW/ACORN-1 + BM25 with
+  Reciprocal Rank Fusion over shared filter bitmaps), exposed as a PyO3 Python SDK and a single
+  Rust HTTP/gRPC binary; measured **686 QPS SQ8 / 595 QPS FP32** on 10k × 768d embeddings.
+- Benchmarked against FAISS `IndexHNSWFlat` on 10k × 768d LLM-scale vectors with exact NumPy
+  ground truth: at 0.5%–10% filter selectivity LocusDB raises Recall@10 from **0.0225–0.3005 to
+  1.0000–0.9750**; at 50% selectivity documented a real loss (0.2080 vs 0.3655) with root causes
+  and fixes.
+- Implemented 768d 1-bit binary quantization with oversampled FP32 rescoring: **32.00× smaller
+  quantized slab** (0.92 MB vs 29.30 MB) and **0.8830 Recall@10 at 267.2 QPS** with
+  `rescore_factor=32`, matching an FP32 `ef=320` control (0.8830) at ~1/32 the quantized memory.

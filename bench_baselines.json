@@ -1,0 +1,384 @@
+{
+  "metadata": {
+    "dataset_name": "synthetic_clustered_10000x768",
+    "n_vectors": 10000,
+    "n_queries": 200,
+    "n_warmup_queries": 20,
+    "dimension": 768,
+    "n_clusters": 32,
+    "metric": "cosine",
+    "top_k": 10,
+    "seed": 42,
+    "hnsw": {
+      "m": 16,
+      "ef_construction": 200,
+      "ef_search": 64
+    },
+    "selectivities": [
+      0.005,
+      0.02,
+      0.1,
+      0.5
+    ],
+    "faiss_oversample": 4,
+    "locusdb_rescore_default": 4,
+    "ground_truth": "exact FP32 inner-product scan in NumPy (unit-normalized vectors)",
+    "latency_scope": "End-to-end per-query wall clock in Python, excluding warmup; FAISS timings include the Python post-filter step; LocusDB timings include filter parsing and PyO3 binding overhead.",
+    "faiss_version": "1.16.1",
+    "python": "3.11.15",
+    "platform": "Windows-10-10.0.26300-SP0",
+    "processor": "AMD64 Family 25 Model 68 Stepping 1, AuthenticAMD",
+    "locusdb_wal_sync_on_write": false
+  },
+  "suite_a_quantization_768d": {
+    "dataset": "synthetic_clustered_10000x768",
+    "note": "LocusDB quantized modes store SQ8/BQ1 codes in a quantized slab (measured by stats()['quantized_bytes']) while HNSW traversal uses the FP32 slab, oversamples top_k * rescore_factor candidates (k_search = top_k * rescore_factor; effective ef = max(ef_search, k_search)), and rescores them exactly in FP32. The 'FP32 ref (ef=320)' row is the equal-search-width reference for BQ1 rf=32.",
+    "modes": [
+      {
+        "mode": "fp32",
+        "label": "FP32 (ef=64)",
+        "rescore_factor": null,
+        "ef_search_override": null,
+        "color_key": "fp32",
+        "recall_at_10": 0.4155,
+        "p50_ms": 1.6444,
+        "p99_ms": 2.3727,
+        "mean_ms": 1.6805,
+        "qps": 595.04,
+        "build_ms": 35777.02,
+        "vector_bytes": 30720000,
+        "quantized_bytes": 30720000,
+        "vector_slab_mb": 29.2969,
+        "quantized_slab_mb": 29.2969,
+        "compression_ratio": 1.0,
+        "stats_memory_savings_ratio": 1.0
+      },
+      {
+        "mode": "sq8",
+        "label": "SQ8 4x (rf=4)",
+        "rescore_factor": 4,
+        "ef_search_override": null,
+        "color_key": "sq8",
+        "recall_at_10": 0.4155,
+        "p50_ms": 1.3824,
+        "p99_ms": 2.2767,
+        "mean_ms": 1.4571,
+        "qps": 686.29,
+        "build_ms": 40742.94,
+        "vector_bytes": 30720000,
+        "quantized_bytes": 7680000,
+        "vector_slab_mb": 29.2969,
+        "quantized_slab_mb": 7.3242,
+        "compression_ratio": 4.0,
+        "stats_memory_savings_ratio": 4.0
+      },
+      {
+        "mode": "binary",
+        "label": "BQ1 32x (rf=16)",
+        "rescore_factor": 16,
+        "ef_search_override": null,
+        "color_key": "binary16",
+        "recall_at_10": 0.6835,
+        "p50_ms": 2.8518,
+        "p99_ms": 4.0291,
+        "mean_ms": 2.9454,
+        "qps": 339.51,
+        "build_ms": 37434.34,
+        "vector_bytes": 30720000,
+        "quantized_bytes": 960000,
+        "vector_slab_mb": 29.2969,
+        "quantized_slab_mb": 0.9155,
+        "compression_ratio": 32.0,
+        "stats_memory_savings_ratio": 32.0
+      },
+      {
+        "mode": "binary",
+        "label": "BQ1 32x (rf=32)",
+        "rescore_factor": 32,
+        "ef_search_override": null,
+        "color_key": "binary32",
+        "recall_at_10": 0.883,
+        "p50_ms": 3.6489,
+        "p99_ms": 5.4724,
+        "mean_ms": 3.7429,
+        "qps": 267.17,
+        "build_ms": 38300.1,
+        "vector_bytes": 30720000,
+        "quantized_bytes": 960000,
+        "vector_slab_mb": 29.2969,
+        "quantized_slab_mb": 0.9155,
+        "compression_ratio": 32.0,
+        "stats_memory_savings_ratio": 32.0
+      },
+      {
+        "mode": "fp32",
+        "label": "FP32 ref (ef=320)",
+        "rescore_factor": null,
+        "ef_search_override": 320,
+        "color_key": "fp32",
+        "recall_at_10": 0.883,
+        "p50_ms": 3.429,
+        "p99_ms": 4.772,
+        "mean_ms": 3.5676,
+        "qps": 280.3,
+        "build_ms": 35777.02,
+        "vector_bytes": 30720000,
+        "quantized_bytes": 30720000,
+        "vector_slab_mb": 29.2969,
+        "quantized_slab_mb": 29.2969,
+        "compression_ratio": 1.0,
+        "stats_memory_savings_ratio": 1.0
+      }
+    ]
+  },
+  "suite_c_unfiltered_hnsw": {
+    "dataset": "synthetic_clustered_10000x768",
+    "note": "Synthetic clustered 768d vectors are a hard geometric regime: at ef_search=64 both engines reach ~0.4 Recall@10. The ef sweep records how each engine scales recall against latency as the beam widens.",
+    "locusdb": {
+      "index": "HNSW (fp32 slab, M=16, efConstruction=200, efSearch=64)",
+      "build_ms": 35777.02,
+      "p50_ms": 1.3367,
+      "p99_ms": 2.5041,
+      "mean_ms": 1.4374,
+      "qps": 695.71,
+      "queries": 200,
+      "recall_at_10": 0.4155
+    },
+    "faiss": {
+      "index": "IndexHNSWFlat (M=16, efConstruction=200, efSearch=64)",
+      "build_ms": 4953.86,
+      "p50_ms": 0.5357,
+      "p99_ms": 1.1684,
+      "mean_ms": 0.574,
+      "qps": 1742.28,
+      "queries": 200,
+      "recall_at_10": 0.3675
+    },
+    "ef_search_sensitivity": [
+      {
+        "ef_search": 64,
+        "locusdb": {
+          "p50_ms": 1.7242,
+          "p99_ms": 3.8848,
+          "mean_ms": 1.7584,
+          "qps": 568.71,
+          "queries": 200,
+          "recall_at_10": 0.4155
+        },
+        "faiss": {
+          "p50_ms": 0.714,
+          "p99_ms": 1.4897,
+          "mean_ms": 0.7471,
+          "qps": 1338.52,
+          "queries": 200,
+          "recall_at_10": 0.3675
+        }
+      },
+      {
+        "ef_search": 128,
+        "locusdb": {
+          "p50_ms": 2.249,
+          "p99_ms": 3.55,
+          "mean_ms": 2.3004,
+          "qps": 434.71,
+          "queries": 200,
+          "recall_at_10": 0.6135
+        },
+        "faiss": {
+          "p50_ms": 0.9888,
+          "p99_ms": 1.5179,
+          "mean_ms": 1.0331,
+          "qps": 967.92,
+          "queries": 200,
+          "recall_at_10": 0.5785
+        }
+      },
+      {
+        "ef_search": 256,
+        "locusdb": {
+          "p50_ms": 3.3544,
+          "p99_ms": 4.4954,
+          "mean_ms": 3.4503,
+          "qps": 289.83,
+          "queries": 200,
+          "recall_at_10": 0.8285
+        },
+        "faiss": {
+          "p50_ms": 1.7479,
+          "p99_ms": 2.6085,
+          "mean_ms": 1.8124,
+          "qps": 551.76,
+          "queries": 200,
+          "recall_at_10": 0.785
+        }
+      },
+      {
+        "ef_search": 512,
+        "locusdb": {
+          "p50_ms": 4.337,
+          "p99_ms": 5.9136,
+          "mean_ms": 4.4085,
+          "qps": 226.84,
+          "queries": 200,
+          "recall_at_10": 0.96
+        },
+        "faiss": {
+          "p50_ms": 3.0779,
+          "p99_ms": 4.3594,
+          "mean_ms": 3.1803,
+          "qps": 314.44,
+          "queries": 200,
+          "recall_at_10": 0.9415
+        }
+      }
+    ]
+  },
+  "suite_b_filtered": {
+    "dataset": "synthetic_clustered_10000x768",
+    "filter": "metadata field 'group' (correlated with cluster membership): group_lt threshold",
+    "faiss_index": "IndexHNSWFlat (M=16, efConstruction=200, efSearch=64) + post-filter",
+    "locusdb_index": "AdaptivePlanner on HNSW (m=16, ef_construction=200, ef_search=64)",
+    "selectivities": [
+      {
+        "selectivity_target": 0.005,
+        "selectivity_percent": 0.5,
+        "selectivity_achieved": 0.005,
+        "matching_vectors": 50,
+        "locusdb_plan": "exact_bitmap_scan",
+        "locusdb": {
+          "p50_ms": 0.4272,
+          "p99_ms": 1.1782,
+          "mean_ms": 0.4549,
+          "qps": 2198.08,
+          "queries": 200,
+          "recall_at_10": 1.0
+        },
+        "faiss_postfilter_topk": {
+          "p50_ms": 0.5852,
+          "p99_ms": 1.1283,
+          "mean_ms": 0.6085,
+          "qps": 1643.36,
+          "queries": 200,
+          "recall_at_10": 0.005,
+          "oversample": 1,
+          "search_k": 10
+        },
+        "faiss_postfilter_4x": {
+          "p50_ms": 0.5561,
+          "p99_ms": 0.8586,
+          "mean_ms": 0.5773,
+          "qps": 1732.08,
+          "queries": 200,
+          "recall_at_10": 0.0225,
+          "oversample": 4,
+          "search_k": 40
+        }
+      },
+      {
+        "selectivity_target": 0.02,
+        "selectivity_percent": 2.0,
+        "selectivity_achieved": 0.02,
+        "matching_vectors": 200,
+        "locusdb_plan": "exact_bitmap_scan",
+        "locusdb": {
+          "p50_ms": 0.4247,
+          "p99_ms": 0.7608,
+          "mean_ms": 0.4463,
+          "qps": 2240.8,
+          "queries": 200,
+          "recall_at_10": 1.0
+        },
+        "faiss_postfilter_topk": {
+          "p50_ms": 0.5525,
+          "p99_ms": 0.9719,
+          "mean_ms": 0.578,
+          "qps": 1730.23,
+          "queries": 200,
+          "recall_at_10": 0.015,
+          "oversample": 1,
+          "search_k": 10
+        },
+        "faiss_postfilter_4x": {
+          "p50_ms": 0.5866,
+          "p99_ms": 1.056,
+          "mean_ms": 0.6046,
+          "qps": 1653.89,
+          "queries": 200,
+          "recall_at_10": 0.0775,
+          "oversample": 4,
+          "search_k": 40
+        }
+      },
+      {
+        "selectivity_target": 0.1,
+        "selectivity_percent": 10.0,
+        "selectivity_achieved": 0.1,
+        "matching_vectors": 1000,
+        "locusdb_plan": "acorn_1",
+        "locusdb": {
+          "p50_ms": 2.9095,
+          "p99_ms": 4.4721,
+          "mean_ms": 3.0295,
+          "qps": 330.08,
+          "queries": 200,
+          "recall_at_10": 0.975
+        },
+        "faiss_postfilter_topk": {
+          "p50_ms": 0.5464,
+          "p99_ms": 0.9827,
+          "mean_ms": 0.5779,
+          "qps": 1730.29,
+          "queries": 200,
+          "recall_at_10": 0.1065,
+          "oversample": 1,
+          "search_k": 10
+        },
+        "faiss_postfilter_4x": {
+          "p50_ms": 0.5479,
+          "p99_ms": 0.8949,
+          "mean_ms": 0.5818,
+          "qps": 1718.7,
+          "queries": 200,
+          "recall_at_10": 0.3005,
+          "oversample": 4,
+          "search_k": 40
+        }
+      },
+      {
+        "selectivity_target": 0.5,
+        "selectivity_percent": 50.0,
+        "selectivity_achieved": 0.5,
+        "matching_vectors": 5000,
+        "locusdb_plan": "acorn_1",
+        "locusdb": {
+          "p50_ms": 13.8597,
+          "p99_ms": 24.3407,
+          "mean_ms": 14.6256,
+          "qps": 68.37,
+          "queries": 200,
+          "recall_at_10": 0.208
+        },
+        "faiss_postfilter_topk": {
+          "p50_ms": 0.542,
+          "p99_ms": 1.0805,
+          "mean_ms": 0.5801,
+          "qps": 1723.96,
+          "queries": 200,
+          "recall_at_10": 0.353,
+          "oversample": 1,
+          "search_k": 10
+        },
+        "faiss_postfilter_4x": {
+          "p50_ms": 0.5636,
+          "p99_ms": 1.0386,
+          "mean_ms": 0.599,
+          "qps": 1669.57,
+          "queries": 200,
+          "recall_at_10": 0.3655,
+          "oversample": 4,
+          "search_k": 40
+        }
+      }
+    ]
+  }
+}
