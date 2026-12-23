@@ -1,0 +1,48 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/locusdb-core",
+    "crates/locusdb-server",
+    "crates/locusdb-bench",
+]
+# Excluded from default workspace members so `cargo check/test --workspace`
+# never fails on Windows without a Python linker configured. Build via `maturin`.
+exclude = [
+    "crates/locusdb-py",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.80"
+
+[workspace.dependencies]
+locusdb-core = { path = "crates/locusdb-core" }
+
+# Core concurrency & storage
+parking_lot = "0.12"
+rayon = "1.10"
+memmap2 = "0.9"
+crc32fast = "1.4"
+roaring = "0.10"
+
+# Serialization & errors
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+bincode = "1.3"
+thiserror = "1.0"
+
+# Deterministic RNG (for HNSW levels & tests)
+rand = "0.8"
+rand_chacha = "0.3"
+
+# Benchmarking & testing
+criterion = "0.5"
+proptest = "1.5"
+tempfile = "3.13"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

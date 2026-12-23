@@ -1,0 +1,36 @@
+# Rust build artifacts
+target/
+**/*.rs.bk
+Cargo.lock
+
+# Python / maturin artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.pyd
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+.pytest_cache/
+
+# LocusDB runtime data & snapshots
+*.wal
+*.locus
+*.snap
+/data/
+/tmp/
+
+# Benchmark outputs
+/target/criterion/
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+.freebuff/

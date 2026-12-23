@@ -1,0 +1,116 @@
+syntax = "proto3";
+
+package locusdb;
+
+// Wire contract matching the hand-derived prost::Message types in src/grpc.rs.
+// Kept in sync so external clients can generate stubs without requiring protoc
+// to build the Rust server crate.
+service LocusDbService {
+  rpc Health(HealthRequest) returns (HealthResponse);
+  rpc CreateCollection(CreateCollectionRequest) returns (CollectionStatsMessage);
+  rpc ListCollections(ListCollectionsRequest) returns (ListCollectionsResponse);
+  rpc UpsertBatch(UpsertBatchRequest) returns (UpsertBatchResponse);
+  rpc Search(SearchGrpcRequest) returns (SearchGrpcResponse);
+  rpc DeletePoint(DeletePointRequest) returns (DeletePointResponse);
+  rpc GetStats(GetStatsRequest) returns (CollectionStatsMessage);
+  rpc Compact(CompactRequest) returns (CollectionStatsMessage);
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  string status = 1;
+  string version = 2;
+}
+
+message CreateCollectionRequest {
+  string name = 1;
+  uint32 dimension = 2;
+  string metric = 3;
+  string quantization = 4;
+  optional uint32 hnsw_m = 5;
+  optional uint32 hnsw_ef_construction = 6;
+  optional uint32 hnsw_ef_search = 7;
+  optional uint32 rescore_factor = 8;
+  optional float filter_exact_threshold = 9;
+  optional bool wal_sync_on_write = 10;
+}
+
+message ListCollectionsRequest {}
+
+message ListCollectionsResponse {
+  repeated CollectionStatsMessage collections = 1;
+}
+
+message GetStatsRequest {
+  string name = 1;
+}
+
+message CompactRequest {
+  string name = 1;
+}
+
+message CollectionStatsMessage {
+  string name = 1;
+  uint32 dimension = 2;
+  string metric = 3;
+  string quantization = 4;
+  uint64 live_count = 5;
+  uint64 deleted_count = 6;
+  uint64 total_slots = 7;
+  uint64 wal_lsn = 8;
+  uint64 vector_bytes = 9;
+  uint64 quantized_bytes = 10;
+  uint64 index_bytes = 11;
+  float memory_savings_ratio = 12;
+}
+
+message PointMessage {
+  uint64 id = 1;
+  repeated float vector = 2;
+  string metadata_json = 3;
+  optional string text = 4;
+}
+
+message UpsertBatchRequest {
+  string collection = 1;
+  repeated PointMessage points = 2;
+}
+
+message UpsertBatchResponse {
+  uint64 upserted = 1;
+}
+
+message SearchGrpcRequest {
+  string collection = 1;
+  repeated float vector = 2;
+  optional string text = 3;
+  uint32 top_k = 4;
+  optional uint32 ef_search = 5;
+  optional string filter_json = 6;
+  bool include_metadata = 7;
+  bool include_text = 8;
+  optional uint32 rescore_factor = 9;
+  optional string fusion_json = 10;
+}
+
+message SearchHitMessage {
+  uint64 id = 1;
+  uint32 internal_id = 2;
+  float score = 3;
+  optional string metadata_json = 4;
+  optional string text = 5;
+}
+
+message SearchGrpcResponse {
+  repeated SearchHitMessage hits = 1;
+}
+
+message DeletePointRequest {
+  string collection = 1;
+  uint64 id = 2;
+}
+
+message DeletePointResponse {
+  bool deleted = 1;
+}

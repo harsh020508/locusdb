@@ -1,0 +1,22 @@
+﻿[package]
+name = "locusdb"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "PyO3 zero-copy Python bindings for LocusDB - high-performance vector & hybrid search"
+
+[lib]
+name = "locusdb"
+crate-type = ["cdylib"]
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+locusdb-core = { path = "../locusdb-core" }
+pyo3 = { version = "0.22", features = ["abi3-py39"] }
+numpy = "0.22"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.0", features = ["v4"] }
