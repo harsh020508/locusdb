@@ -189,6 +189,34 @@ def generate_synthetic_vectors(n, dim):
         return [[random.gauss(0, 1) for _ in range(dim)] for _ in range(n)]
 
 
+def demo_sql(db, corpus_lookup, query_vector):
+    """Demo 5: SQL vector & hybrid querying."""
+    print_separator("Demo 5: SQL Vector & Hybrid Querying")
+    print("\nRunning SQL over the same 'papers' collection via db.sql()...")
+
+    vec_literal = "[" + ", ".join(f"{float(x):.6f}" for x in query_vector) + "]"
+
+    rows = db.sql(
+        f"SELECT id, category, year FROM papers WHERE category = 'databases' ORDER BY vector <=> {vec_literal} LIMIT 3"
+    )
+    print("\nSQL filtered vector results:")
+    for row in rows.get("rows", []):
+        doc = corpus_lookup.get(row.get("id"), {})
+        print(f"  - id={row.get('id')} title={doc.get('title', 'N/A')} category={row.get('category')}")
+
+    hybrid = db.sql(
+        f"SELECT id, score FROM papers WHERE text MATCH 'compression' ORDER BY vector <=> {vec_literal} LIMIT 3 USING RRF(k=60)"
+    )
+    print("\nSQL hybrid (MATCH + vector + RRF) results:")
+    for row in hybrid.get("rows", []):
+        doc = corpus_lookup.get(row.get("id"), {})
+        print(f"  - id={row.get('id')} score={row.get('score'):.4f} title={doc.get('title', 'N/A')}")
+
+    ddl = db.sql("SHOW COLLECTIONS")
+    print(f"\nSHOW COLLECTIONS -> {ddl.get('collections')}")
+    print("\n✓ SQL parser/executor exposed through Python db.sql() (GIL released)")
+
+
 def main():
     """Run interactive LocusDB demo."""
     print_separator("LocusDB Python SDK Demo")
@@ -253,6 +281,7 @@ def main():
     demo_hybrid_search(collection, corpus_lookup, query_vector)
     demo_filtered_search(collection, corpus_lookup)
     demo_pure_vector_with_embedding(collection, corpus_lookup, query_vector)
+    demo_sql(db, corpus_lookup, query_vector)
     
     # Show stats
     stats = collection.stats()
@@ -274,6 +303,7 @@ def main():
     print("  ✓ Hybrid search (dense + BM25 with RRF fusion)")
     print("  ✓ Filtered search (ACORN-1 adaptive planner)")
     print("  ✓ Direct vector search (pre-computed embeddings)")
+    print("  ✓ SQL DDL/DML and vector/hybrid querying (db.sql)")
     print("\nFor production use:")
     print("  • Use real embedding models (e.g., OpenAI, Cohere, sentence-transformers)")
     print("  • Configure HNSW parameters for your scale (ef_construction, m)")

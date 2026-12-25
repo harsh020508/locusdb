@@ -11,6 +11,7 @@ pub mod snapshot;
 pub mod wal;
 
 use std::fs::{self, File};
+#[cfg(windows)]
 use std::io;
 use std::path::Path;
 

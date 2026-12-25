@@ -558,3 +558,93 @@ if __name__ == "__main__":
         sys.exit(1)
     
     sys.exit(run_tests())
+
+@unittest.skipIf(not HAS_LOCUSDB or not HAS_NUMPY, "locusdb or numpy not installed")
+class TestLocusDBSql(unittest.TestCase):
+    """SQL interface tests for db.sql()"""
+
+    def setUp(self):
+        self.temp_dir = tempfile.mkdtemp(prefix="locusdb_test_sql_")
+        self.db = locusdb.open(self.temp_dir)
+
+    def tearDown(self):
+        import shutil
+        if os.path.exists(self.temp_dir):
+            shutil.rmtree(self.temp_dir)
+
+    def test_sql_ddl_show_drop(self):
+        res = self.db.sql("CREATE COLLECTION docs (DIM 4, METRIC 'cosine', QUANTIZATION 'fp32')")
+        self.assertEqual(res["type"], "created")
+        self.assertEqual(res["collection"], "docs")
+
+        res = self.db.sql("SHOW COLLECTIONS")
+        self.assertEqual(res["type"], "collections")
+        self.assertIn("docs", res["collections"])
+
+        res = self.db.sql("DROP COLLECTION docs")
+        self.assertEqual(res["type"], "dropped")
+        self.assertEqual(res["collection"], "docs")
+
+        res = self.db.sql("SHOW COLLECTIONS")
+        self.assertNotIn("docs", res["collections"])
+
+    def test_sql_vector_select_with_filter(self):
+        self.db.sql("CREATE COLLECTION docs (DIM 4, METRIC 'cosine', QUANTIZATION 'fp32')")
+        coll = self.db.get_collection("docs")
+        coll.upsert_batch(
+            ids=[1, 2, 3],
+            vectors=np.array([
+                [1.0, 0.0, 0.0, 0.0],
+                [0.9, 0.1, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+            ], dtype=np.float32),
+            texts=["rust search", "rust acorn", "python ml"],
+            metadata=[
+                {"lang": "rust", "year": 2026, "active": True},
+                {"lang": "rust", "year": 2025, "active": False},
+                {"lang": "python", "year": 2024, "active": True},
+            ],
+        )
+
+        res = self.db.sql("SELECT id, lang, active FROM docs WHERE lang = 'rust' ORDER BY vector <=> [1.0, 0.0, 0.0, 0.0] LIMIT 5")
+        self.assertEqual(res["type"], "rows")
+        self.assertIn("id", res["columns"])
+        rows = res["rows"]
+        self.assertGreaterEqual(len(rows), 1)
+        ids = [r["id"] for r in rows]
+        self.assertIn(1, ids)
+        # bool preserved
+        row1 = next(r for r in rows if r["id"] == 1)
+        self.assertIsInstance(row1["active"], bool)
+        self.assertTrue(row1["active"])
+
+    def test_sql_hybrid_rrf_and_delete(self):
+        self.db.sql("CREATE COLLECTION docs (DIM 4, METRIC 'cosine', QUANTIZATION 'fp32')")
+        coll = self.db.get_collection("docs")
+        coll.upsert_batch(
+            ids=[1, 2, 3],
+            vectors=np.array([
+                [1.0, 0.0, 0.0, 0.0],
+                [0.8, 0.2, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+            ], dtype=np.float32),
+            texts=["rust hnsw search", "acorn filtered graph traversal rust", "python embeddings"],
+            metadata=[{"lang": "rust"}, {"lang": "rust"}, {"lang": "python"}],
+        )
+
+        res = self.db.sql("SELECT id FROM docs WHERE text MATCH 'acorn graph' AND lang = 'rust' ORDER BY vector <=> [0.8, 0.2, 0.0, 0.0] LIMIT 3 USING RRF(k=60)")
+        self.assertEqual(res["type"], "rows")
+        ids = [r["id"] for r in res["rows"]]
+        self.assertIn(2, ids)
+
+        res = self.db.sql("DELETE FROM docs WHERE id = 2")
+        self.assertEqual(res["type"], "affected")
+        self.assertEqual(res["count"], 1)
+
+        # should be gone
+        self.assertIsNone(coll.get(2))
+
+    def test_sql_invalid_raises_value_error(self):
+        self.db.sql("CREATE COLLECTION docs (DIM 4, METRIC 'cosine', QUANTIZATION 'fp32')")
+        with self.assertRaises(ValueError):
+            self.db.sql("SELEC * FORM docs")

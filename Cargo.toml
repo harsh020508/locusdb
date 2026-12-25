@@ -4,6 +4,7 @@ members = [
     "crates/locusdb-core",
     "crates/locusdb-server",
     "crates/locusdb-bench",
+    "crates/locusdb-cluster",
 ]
 # Excluded from default workspace members so `cargo check/test --workspace`
 # never fails on Windows without a Python linker configured. Build via `maturin`.
@@ -12,7 +13,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.80"

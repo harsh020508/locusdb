@@ -25,7 +25,7 @@ Design constraints:
 - **Predictable tail latency.** Bounded write batches, no stop-the-world compaction on the read
   path, and allocation-free query hot loops.
 
-Non-goals (v1): distributed sharding, multi-writer replication, SQL, GPU kernels.
+Non-goals (v0.2): multi-writer Raft consensus, distributed transactions, SQL `JOIN`/`GROUP BY`, GPU kernels.
 
 ---
 
@@ -33,13 +33,18 @@ Non-goals (v1): distributed sharding, multi-writer replication, SQL, GPU kernels
 
 ```text
 ┌──────────────────────────────┐        ┌───────────────────────────────────┐
-│  Python SDK (PyO3, maturin)  │        │  Server: Axum (HTTP/JSON)         │
-│  locusdb.Client / Collection   │        │          Tonic (gRPC/protobuf)    │
+│  Python SDK (PyO3, maturin)  │        │  Server: Axum (HTTP/JSON + /sql)  │
+│  locusdb.LocusDb / Collection│        │          Tonic (gRPC/protobuf)    │
 │  GIL released around search  │        │  Tokio multi-threaded runtime     │
 └──────────────┬───────────────┘        └────────────────┬──────────────────┘
                │                                          │
                └───────────────┬──────────────────────────┘
                                ▼
+                 ┌─────────────────────────────┐
+                 │  SQL Engine (optional)      │  ◄── lexer · recursive-descent
+                 │  FilterExpr + SearchRequest │      parser · <-->/<=>/<#>
+                 └──────────────┬──────────────┘
+                                ▼
                  ┌─────────────────────────────┐
                  │  Request layer              │
                  │  validate · auth · limits   │
@@ -82,7 +87,8 @@ Non-goals (v1): distributed sharding, multi-writer replication, SQL, GPU kernels
 
 ```text
 crates/
-├── locusdb-core      engine: storage, WAL, HNSW/ACORN, BM25, planner, fusion
+├── locusdb-core      engine: storage, WAL, HNSW/ACORN, BM25, planner, fusion, SQL
+├── locusdb-cluster   distributed sharding, scatter-gather coordinator, WAL replication
 ├── locusdb-py        PyO3 0.22 bindings (maturin; excluded from default workspace)
 ├── locusdb-server    Axum HTTP + Tonic gRPC, one binary, shared engine handle
 └── locusdb-bench     benchmark + recall harness (Criterion + dataset loaders)
@@ -439,20 +445,18 @@ readers ───►│ parking_lot::RwLock<CollectionState>         │◄─�
   for cross-writer coordination and makes LSN assignment trivially monotonic.
 - **`parking_lot::RwLock`** rather than `std`: smaller footprint, no poisoning, adaptive spinning,
   and a fair-ish queue that avoids the classic reader-stampede pathology.
-- **Batch-scoped write lock.** A batch of up to `MAX_BATCH_ROWS` (default 1024) or
-  `MAX_BATCH_BYTES` (default 4 MiB) acquires the write lock **once**, appends all WAL frames,
-  applies all mutations, then releases. Amortized lock cost per row drops by ~3 orders of
-  magnitude, and readers observe the batch atomically.
-- **Write-intent admission control.** Before taking the write lock, the writer increments an
-  atomic `write_waiters` counter; readers that observe a pending writer finish their current
-  query and yield. This bounds writer latency without `read_recursive` (which starves writers).
-- **No lock held across I/O.** WAL `fsync` happens inside the critical section *by design*
-  (group commit), but it is the only blocking syscall there, and it is amortized over the whole
-  batch. Snapshot writes happen off-lock into a new generation directory.
-- **Read path is snapshot-consistent.** A query captures `(generation, lsn)` at entry and uses
-  those handles for its whole lifetime; concurrent writers do not perturb an in-flight query's
-  view. Tombstoned ids are filtered at fusion time, so a vector deleted mid-query cannot be
-  returned.
+- **Batch-scoped write lock (`collection.rs::upsert_batch`).** Records are validated lock-free,
+  pre-normalized in parallel via `rayon::into_par_iter()` for `Metric::Cosine`, and then inserted
+  under the `parking_lot::RwLock` write lock in **256-row chunks** (`BATCH_CHUNK_SIZE = 256`).
+  Releasing the lock between chunks lets concurrent readers interleave instead of hitting
+  multi-second tail spikes; `maybe_auto_compact()` runs once after the full batch completes.
+- **No lock held across I/O on batch prep.** Validation and cosine normalization happen before
+  acquiring the write lock. WAL `fsync` happens inside `upsert_internal` when
+  `wal_sync_on_write` is enabled; snapshot checkpointing writes to a temporary sibling file and
+  atomically swaps `manifest.json`.
+- **Read path is snapshot-consistent.** Each query holds a read guard over `CollectionInner` for
+  the duration of lookup and rescoring, so concurrent writers cannot perturb an in-flight query's
+  view. Tombstoned IDs remain routable graph hops and are excluded from emitted results.
 
 ### 6.2 Thread pools
 
@@ -563,7 +567,124 @@ BM25 itself uses WAND with block-max skipping and the standard `k1 = 1.2`, `b = 
 
 ---
 
-## 9. Failure Modes and Behaviour
+## 9. SQL Query Engine (`crates/locusdb-core/src/sql/`)
+
+LocusDB embeds a **zero-dependency, hand-written SQL engine** inside `locusdb-core` (exposed via
+the `LocusDbSql` trait on `LocusDb`, `POST /v1/sql` in `locusdb-server`, and `db.sql(...)` in
+`locusdb-py`). It avoids external parser generators and compiles directly to the native
+`FilterExpr` + `SearchRequest` pipeline, so SQL queries automatically inherit the Roaring bitmap
+planner, ACORN-1 filtered traversal, SIMD kernels, and BM25/RRF hybrid fusion.
+
+```text
+SQL string
+   │
+   ▼  lexer.rs::lex()          (pgvector ops, -- comments, escaped '', line/col spans)
+Vec<Token>
+   │
+   ▼  parser.rs::parse_sql()   (recursive-descent, AND > OR precedence, parens)
+ast::Statement
+   │
+   ▼  executor.rs::execute_sql()
+   ├── SHOW COLLECTIONS | CREATE COLLECTION | DROP COLLECTION | DELETE ... WHERE id = N
+   └── SELECT ... FROM <col> [WHERE ...] [ORDER BY ...] [USING ...] [LIMIT N] [EF_SEARCH M]
+          │
+          ├── validate_vector_op(collection.metric, op)
+          ├── extract_text_matches(where_expr) -> SearchRequest.text
+          └── Collection::search(&SearchRequest) -> SqlResult::Rows
+```
+
+| Module | Responsibilities & Key Symbols |
+| --- | --- |
+| `sql/mod.rs` | Public re-exports and `LocusDbSql::sql(&self, query: &str)` extension trait |
+| `sql/ast.rs` | `Statement`, `CreateCollectionStmt`, `SelectStmt`, `SelectItem`, `OrderBy::{Vector, Bm25}`, `VectorOp::{L2, Cosine, Dot}`, `FusionSpec::{Rrf, Linear}` |
+| `sql/lexer.rs` | Hand-written tokenizer (`lex`, `Token`, `TokenKind`) handling `L2Op` (`<->`), `CosineOp` (`<=>`), `DotOp` (`<#>`), comparisons (`=`, `!=`, `<>`, `<`, `<=`, `>`, `>=`), `--` comments, single-quoted strings with `''` escaping, ints, floats, booleans, and brackets |
+| `sql/parser.rs` | Recursive-descent parser (`parse_sql`) supporting `SHOW COLLECTIONS`, `CREATE COLLECTION <name> (DIM N, METRIC '...', QUANTIZATION '...')`, `DROP COLLECTION <name>`, `DELETE FROM <col> WHERE id = <u64>`, and `SELECT` with flexible optional clauses (`WHERE`, `ORDER BY`, `USING RRF(k=60)` / `USING LINEAR(alpha=0.7)`, `LIMIT`, `EF_SEARCH`). Enforces `AND` tighter than `OR` with parenthesized grouping and `IN (...)` lists. |
+| `sql/executor.rs` | Compiles `Statement::Select` to `SearchRequest`: checks metric-operator compatibility (`<->` L2, `<=>` cosine, `<#>` dot), extracts `text MATCH '...'` sentinel markers (`__text_match__`) into `SearchRequest.text` (stripping them from `AND` filter trees), defaults dual-branch queries to `FusionStrategy::Rrf { k: 60 }`, and projects `id`, `score`/`distance`, `text`, `metadata`, or named metadata keys into `SqlResult::Rows`. |
+
+---
+
+## 10. Distributed Cluster Layer (`crates/locusdb-cluster/`)
+
+`locusdb-cluster` adds horizontal sharding, primary-replica WAL replication, parallel
+scatter-gather search, and automatic failover on top of unmodified `locusdb-core` shard instances.
+Every shard node runs its own WAL-backed `LocusDb` behind an Axum HTTP server (`ShardNode`), while
+stateless `ClusterCoordinator` instances route reads and writes.
+
+```text
+                        Client (HTTP /v1/*)
+                                │
+                                ▼
+               ┌─────────────────────────────────┐
+               │       ClusterCoordinator        │
+               │  ShardRouter (Jump / HashRing)  │
+               │  global merge & dense+sparse    │
+               │  RRF / Linear fusion            │
+               └───────┬─────────────────┬───────┘
+                       │ shard 0         │ shard 1
+            ┌──────────┴───────┐  ┌──────┴──────────┐
+            │ Primary (W/R)    │  │ Primary (W/R)   │
+            │ LocusDb + WAL    │  │ LocusDb + WAL   │
+            │ ReplicationLog   │  │ ReplicationLog  │
+            └──────────┬───────┘  └──────┬──────────┘
+         GET /internal/wal/since/{lsn}   │  (async pull loop)
+                       ▼                 ▼
+            ┌──────────────────┐  ┌─────────────────┐
+            │ Replica(s) (R)   │  │ Replica(s) (R)  │
+            │ LocusDb          │  │ LocusDb         │
+            │ ReplicaState     │  │ ReplicaState    │
+            │ (wait_for_lsn)   │  │ (wait_for_lsn)  │
+            └──────────────────┘  └─────────────────┘
+```
+
+### 10.1 Sharding & Routing (`router.rs`)
+
+`ShardRouter` supports two strategies selected by `RouterStrategy`:
+
+- **Jump Consistent Hash (`jump_consistent_hash` / `jump_shard_for_id`):** Lamping & Veach (2014)
+  with SplitMix64 pre-hashing (`mix_u64`). Runs in $O(\ln N)$ time and $O(1)$ memory; growing from
+  $N$ to $N+1$ shards moves only $\approx 1/(N+1)$ of keys, exclusively to the new shard $N$.
+- **Virtual-Node Hash Ring (`ConsistentHashRing`, `DEFAULT_VNODES_PER_SHARD = 128`):**
+  `BTreeMap<u64, u32>` ring using FNV-1a + SplitMix64 (`hash_bytes`). Supports arbitrary shard
+  addition/removal and clockwise distinct-replica placement (`replicas_for_key`) for replication
+  factor $R$.
+
+### 10.2 LSN-Ordered WAL Streaming Replication (`replication.rs`)
+
+- **Primary side (`ReplicationLog`):** Append-only NDJSON-backed log assigning strictly monotonic
+  LSNs (`1, 2, 3, ...`) to `ReplicatedOp::{CreateCollection, DropCollection, Upsert, Delete}`.
+  Serves incremental pulls via `GET /internal/wal/since/:lsn?limit=N` (`since()` uses
+  `partition_point` for $O(\log L)$ cursor seeks) and watermarks via `GET /internal/wal/watermark`.
+- **Replica side (`ReplicationPuller` + `ReplicaState`):** Background Tokio task polls the primary
+  (`DEFAULT_POLL_INTERVAL = 50 ms`, `DEFAULT_REPLICATION_BATCH_SIZE = 256`), applies entries
+  idempotently inside `spawn_blocking` (`apply_entry`), atomically persists `applied_lsn` to
+  `replica_state.json`, and wakes waiting readers.
+- **Read-your-writes / bounded staleness (`wait_for_lsn`):** Both `ReplicationLog` and
+  `ReplicaState` expose race-free `wait_on_atomic_lsn` using `AtomicU64` + `tokio::sync::Notify`
+  (registering `notified().enable()` *before* re-checking the atomic to prevent lost wakeups).
+  Writes return per-shard LSNs (`lsn_vector`), which clients pass back as `min_lsn` /
+  `min_lsn_vector` on subsequent reads without forcing synchronous write stalls.
+
+### 10.3 Scatter-Gather Search, Global Fusion & Failover (`coordinator.rs`, `node.rs`)
+
+- **Partitioned writes & O(1) point ops:** `upsert_batch` partitions records by consistent hash
+  and fans out per-shard batches in parallel via `tokio::task::JoinSet`; `get` and `delete` route
+  directly to the owning shard.
+- **Global hybrid fusion:** For hybrid queries (both `vector` and `text` set), running RRF locally
+  on each shard breaks global top-`k` ranking because per-shard ranks are not comparable across
+  different candidate pools. Instead, `ClusterCoordinator::search` executes two parallel
+  scatter-gather branches (`tokio::join!`) with `candidate_k = max(top_k * 4, 64)`—one dense-only,
+  one sparse-only—merges each globally via `merge_hits`, and then runs `fuse_global_hits` with
+  exact global `RRF` or `Linear` fusion.
+- **Read preference & failover:** `ReadPreference::{PrimaryOnly, PreferReplica, RoundRobin}`
+  orders candidate node URLs per shard. On retryable failures (network errors / remote 5xx),
+  `ClusterCoordinator` automatically logs a warning and fails over to the next healthy replica
+  and finally to the shard's primary.
+- **CLI binary (`main.rs`):** `locusdb-cluster node --role primary|replica ...` and
+  `locusdb-cluster coordinator --shards primary+replica1,...`.
+
+---
+
+## 11. Failure Modes and Behaviour
 
 | Failure | Detection | Behaviour |
 | --- | --- | --- |
@@ -577,7 +698,7 @@ BM25 itself uses WAND with block-max skipping and the standard `k1 = 1.2`, `b = 
 
 ---
 
-## 10. Trade-offs
+## 12. Trade-offs
 
 | Decision | Alternative | Why we chose this | Cost we accept |
 | --- | --- | --- | --- |
@@ -592,7 +713,7 @@ BM25 itself uses WAND with block-max skipping and the standard `k1 = 1.2`, `b = 
 
 ---
 
-## 11. Interview Q&A Reference
+## 13. Interview Q&A Reference
 
 **Q: Why not just always use ACORN?**
 Because below ~5% selectivity the exact scan is both faster *and* exact. ACORN still pays for
@@ -649,7 +770,7 @@ both, at the cost of read-path complexity.
 
 ---
 
-## 12. Appendix — Defaults
+## 14. Appendix — Defaults
 
 ### 12.1 `CollectionConfig` (public contract)
 
