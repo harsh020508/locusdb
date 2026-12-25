@@ -1,0 +1,28 @@
+[package]
+name = "locusdb-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Axum REST and Tonic gRPC server for LocusDB"
+
+[dependencies]
+locusdb-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+axum = "0.7"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "sync"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tower = "0.5"
+tower-http = { version = "0.5", features = ["cors", "trace"] }
+http = "1"
+tonic = { version = "0.12", default-features = false, features = ["transport", "prost", "codegen"] }
+prost = "0.13"
+clap = { version = "4.5", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json"] }

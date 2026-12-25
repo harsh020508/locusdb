@@ -1,0 +1,25 @@
+[package]
+name = "locusdb-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Core from-scratch Vector & Hybrid Search engine for LocusDB"
+
+[dependencies]
+parking_lot.workspace = true
+rayon.workspace = true
+memmap2.workspace = true
+crc32fast.workspace = true
+roaring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bincode.workspace = true
+thiserror.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
