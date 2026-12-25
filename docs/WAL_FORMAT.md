@@ -313,9 +313,9 @@ row_stride = byte_len / count        // must divide exactly, must be a multiple 
 | `0x0E` | `BM25_POSTINGS` | `u8` | Delta + varint postings, doc-id ascending, block-max table |
 | `0x0F` | `BM25_STATS` | `u64` | Per-term doc freq + collection length stats |
 
-Sections not present are simply absent from the table; `quant` tells the reader which vector
-tiers to expect. A reader must reject a snapshot that is missing `IDS_OFFSETS`, `IDS_BLOB`,
-`VEC_FP32`, or `GRAPH_META`.
+Sections not present are absent from the table; `quant` tells the reader which vector tiers to
+expect. A reader must reject a snapshot that is missing `IDS_OFFSETS`, `IDS_BLOB`, `VEC_FP32`,
+or `GRAPH_META`.
 
 ### 5.3 Vector slab layout
 

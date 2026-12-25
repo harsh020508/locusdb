@@ -807,3 +807,141 @@ async fn rest_sql_endpoint_end_to_end() {
     assert_eq!(body["type"], "dropped");
     assert_eq!(body["name"], "docs");
 }
+
+#[tokio::test]
+async fn studio_explain_three_regimes_and_sample_endpoints() {
+    let server = TestServer::start().await;
+
+    // 1. GET /studio serves embedded HTML.
+    let studio_resp = server
+        .client
+        .get(server.url("/studio"))
+        .send()
+        .await
+        .expect("GET /studio");
+    assert_eq!(studio_resp.status(), reqwest::StatusCode::OK);
+    let content_type = studio_resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    assert!(content_type.contains("text/html"));
+    let html = studio_resp.text().await.expect("studio html");
+    assert!(html.contains("LocusDB Studio"));
+    assert!(html.contains("/v1/collections/"));
+
+    // 2. GET / redirects to /studio.
+    let no_redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("no redirect client");
+    let root_resp = no_redirect
+        .get(server.url("/"))
+        .send()
+        .await
+        .expect("GET /");
+    assert!(root_resp.status().is_redirection());
+    assert_eq!(
+        root_resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/studio")
+    );
+
+    // 3. Create collection with 1000 points so tiny-candidate heuristic doesn't mask ACORN-1.
+    let mut cfg = CollectionConfig::new("planner_demo", 4);
+    cfg.wal_sync_on_write = false;
+    server
+        .client
+        .post(server.url("/v1/collections"))
+        .json(&cfg)
+        .send()
+        .await
+        .expect("create collection")
+        .error_for_status()
+        .expect("create status");
+
+    let points: Vec<PointRecord> = (0..1000_u64)
+        .map(|i| {
+            let mut metadata = BTreeMap::new();
+            metadata.insert("bucket".to_string(), MetadataValue::from(i as i64));
+            let angle = (i as f32) * 0.01;
+            PointRecord {
+                id: i + 1,
+                vector: vec![angle.cos(), angle.sin(), 0.05, 0.0],
+                metadata,
+                text: Some(format!("paper number {i} filtered vector search")),
+            }
+        })
+        .collect();
+    server
+        .client
+        .post(server.url("/v1/collections/planner_demo/points/batch"))
+        .json(&points)
+        .send()
+        .await
+        .expect("batch upsert")
+        .error_for_status()
+        .expect("upsert status");
+
+    // 4. GET /sample honors limit query param and returns live points.
+    let sample_resp: Vec<PointRecord> = server
+        .client
+        .get(server.url("/v1/collections/planner_demo/sample?limit=25"))
+        .send()
+        .await
+        .expect("GET /sample")
+        .error_for_status()
+        .expect("sample status")
+        .json()
+        .await
+        .expect("sample json");
+    assert_eq!(sample_resp.len(), 25);
+
+    // 5. POST /explain across unfiltered + all 3 selectivity regimes.
+    let explain = |filter: Option<FilterExpr>| {
+        let client = server.client.clone();
+        let url = server.url("/v1/collections/planner_demo/explain");
+        async move {
+            let req = SearchRequest {
+                vector: Some(vec![1.0, 0.0, 0.05, 0.0]),
+                top_k: 10,
+                filter,
+                ..SearchRequest::default()
+            };
+            client
+                .post(url)
+                .json(&req)
+                .send()
+                .await
+                .expect("POST /explain")
+                .error_for_status()
+                .expect("explain status")
+                .json::<Value>()
+                .await
+                .expect("explain json")
+        }
+    };
+
+    let unfiltered = explain(None).await;
+    assert_eq!(unfiltered["plan"], "unfiltered_hnsw");
+    assert_eq!(unfiltered["total_live"], 1000);
+
+    // Regime 1: 2% selectivity -> exact_bitmap_scan
+    let exact = explain(Some(FilterExpr::lt("bucket", 20_i64))).await;
+    assert_eq!(exact["plan"], "exact_bitmap_scan");
+    assert_eq!(exact["matched_count"], 20);
+
+    // Regime 2: 30% selectivity (300 > 256 tiny cutoff) -> acorn_1
+    let acorn = explain(Some(FilterExpr::lt("bucket", 300_i64))).await;
+    assert_eq!(acorn["plan"], "acorn_1");
+    assert_eq!(acorn["matched_count"], 300);
+
+    // Regime 3: 50% selectivity -> hnsw_oversampled_postfilter
+    let post = explain(Some(FilterExpr::lt("bucket", 500_i64))).await;
+    assert_eq!(post["plan"], "hnsw_oversampled_postfilter");
+    assert_eq!(post["matched_count"], 500);
+    assert!(post["ef_search"].as_u64().unwrap_or(0) >= 128);
+}

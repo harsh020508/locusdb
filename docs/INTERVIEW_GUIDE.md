@@ -54,18 +54,20 @@ future work.
    truncation and atomic snapshot manifest swaps (including a Windows rollback-safe `.bak`
    swap). Concurrency uses `parking_lot::RwLock` MRSW with 256-record batch chunking + `rayon`
    pre-normalization, Tokio `spawn_blocking` isolation in the server, and PyO3 `py.allow_threads()`
-   GIL release in Python. In `v0.2.0`, I also added a zero-dependency pgvector-style SQL engine
+   GIL release in Python. In `v0.2.0`, I added a zero-dependency pgvector-style SQL engine
    (`locusdb-core/src/sql/`, `POST /v1/sql`, `db.sql()`) and a distributed cluster crate
    (`locusdb-cluster/`) with Jump Consistent Hash + 128-vnode Hash Ring sharding, LSN-ordered
    WAL streaming replication (`wait_for_lsn`), global scatter-gather hybrid fusion, and failover.
+   In `v0.3.0`, I upgraded to a 3-regime cost-based planner and embedded a zero-CDN dark-mode Web
+   Studio at `/studio`.
 5. **Honest Trade-Offs & Next Steps (25s):** I also benchmarked against FAISS honestly and
-   documented where LocusDB trails: FAISS is faster on raw unfiltered HNSW (`1,708` vs `790 QPS`,
-   build `3.4 s` vs `32.5 s` on 10k × 768d), and at **50%** selectivity on 768d with a `group_lt`
-   range filter, selectivity-aware ACORN-1 budgets lifted Recall@10 from `0.2080 → 0.2790`
-   (+34% relative), though it still trails FAISS (`0.3655`, p99 `25.9 ms`) because
-   `RoaringMetadataIndex` unions per-distinct-value bitmaps on range queries. Next steps are
-   prefix/interval range bitmaps, true quantized HNSW traversal (today `Collection` keeps
-   quantized slabs for stats while traversing `fp32_slab`), and Raft metadata consensus.
+   documented where LocusDB trails: FAISS is faster on raw unfiltered HNSW (`1,708` vs `788 QPS`,
+   build `3.4 s` vs `41.5 s` on 10k × 768d), and at **50%** selectivity on 768d with a `group_lt`
+   range filter, v0.3.0's 3-regime planner (`hnsw_oversampled_postfilter`) lifted Recall@10 from
+   `0.2080 (v0.1.0) → 0.2790 (v0.2.0) → 0.5890 (v0.3.0)`, beating FAISS 4× (`0.3655`) by +61%
+   relative (while p99 remains `39.4 ms` vs `1.89 ms` due to `ef=128` + per-value bitmap union).
+   Next steps are prefix/interval range bitmaps, true quantized HNSW traversal (today `Collection`
+   keeps quantized slabs for stats while traversing `fp32_slab`), and Raft metadata consensus.
 
 ---
 
@@ -165,29 +167,34 @@ cardinality of the `RoaringBitmap` filter mask against `total_live`:
   - `10k × 768d` vs FAISS 4×: **1.0000 vs 0.0225** (`0.5%`, `3,631 QPS`), **1.0000 vs 0.0775**
     (`2%`, `1,907 QPS`), **0.9750 vs 0.3005** (`10%`, `333 QPS`).
 
-### Q4. Why did LocusDB lose to FAISS at 50% selectivity on `10k × 768d`? (Honest Debugging Story!)
+### Q4. How did LocusDB evolve from losing at 50% selectivity on `10k × 768d` to beating FAISS 4× by +61%? (Debugging Story!)
 On `synthetic_clustered_10000x768` at `s = 50%` (5,000 matching vectors), v0.1.0 LocusDB reported
 **0.2080 Recall@10** and **24.341 ms p99** vs FAISS 4× post-filter's **0.3655** and **1.039 ms p99**.
-Reading the actual code revealed two concrete root causes:
-1. **ACORN-1 expansion overhead on hard 768d geometry:** With `one_hop_match_ratio = 0.75` at
-   `s = 0.50`, almost every node triggered 2-hop bridge expansion (including already-evaluated
-   matching nodes). In v0.2.0 (`crates/locusdb-core/src/index/acorn.rs`), selectivity-aware budgets
-   for `selectivity >= 0.30` and skipping 2-hop expansion through matching bridges lifted Recall@10
-   from **0.2080 → 0.2790** (+34% relative).
-2. **Range filter bitmap union cost:** In [`bitmap_index.rs`](../crates/locusdb-core/src/filter/bitmap_index.rs),
-   `evaluate_int64_comparison` iterates `field_map.range(..value)` and does `result |= bitmap` for
-   every distinct integer key. With a `group_lt` predicate covering 5,000 distinct values, every
-   query unions thousands of tiny bitmaps before graph traversal even starts (`p50 = 14.54 ms`,
-   `p99 = 25.87 ms`).
-- **Remaining fix:** store interval/prefix-bucketed bitmaps (or skip-list ranges) in
-  `RoaringMetadataIndex`, and consider falling back to wider-beam HNSW above ~40% selectivity.
+Reading the actual code revealed why:
+1. **v0.2.0 — ACORN-1 expansion tuning:** With `one_hop_match_ratio = 0.75` at `s = 0.50`, almost
+   every node triggered 2-hop bridge expansion (including already-evaluated matching nodes). Adding
+   selectivity-aware budgets for `selectivity >= 0.30` and skipping 2-hop expansion through matching
+   bridges lifted Recall@10 from **0.2080 → 0.2790** (+34% relative) — better, but still behind
+   FAISS 4× (`0.3655`) because ACORN-1's graph work is wasted when half the corpus already passes.
+2. **v0.3.0 — 3-regime cost-based planner (`OversampledHnswPostFilter`):** At high selectivity
+   (`>= 0.35`, `DEFAULT_POSTFILTER_THRESHOLD`), plain unfiltered HNSW is already dense with valid
+   matches. Adding Regime 3 in [`planner.rs`](../crates/locusdb-core/src/filter/planner.rs) —
+   unfiltered HNSW with `oversample_k = max(4*k, 3*ceil(k/s))` and `ef_search` scaled inversely
+   with `s` (capped at `MAX_POSTFILTER_EF = 512`), followed by `O(1)` `RoaringBitmap`
+   post-filtering (and exact-scan fallback if `< k` survivors remain) — jumped 50% selectivity
+   Recall@10 from **0.2790 → 0.5890**, beating FAISS 4× (**0.3655**) by **+61% relative**
+   (`+183%` over v0.1.0!).
+3. **Remaining honest latency tradeoff:** In [`bitmap_index.rs`](../crates/locusdb-core/src/filter/bitmap_index.rs),
+   `group_lt` still unions 5,000 per-distinct-value bitmaps per query, so 50% latency is
+   `p50 = 25.73 ms / p99 = 39.40 ms` vs FAISS's `1.89 ms`. Interval/prefix range bitmaps in
+   `RoaringMetadataIndex` are the clean next latency win.
 
 ### Q5. How does the `O(1)`-reset `VisitedPool` work in ACORN-1 and HNSW?
 Allocating and zeroing a `Vec<bool>` of size `N` per query is `O(N)` work that dominates latency
 at low selectivity or large `N`. In [`acorn.rs`](../crates/locusdb-core/src/index/acorn.rs),
-`VisitedTracker` stores `marks: Vec<u32>` and a monotonic `generation: u32`. Resetting simply
-increments `generation = generation.wrapping_add(1)` (`O(1)`), and zeroing `marks.fill(0)` only
-happens once every `2^32 - 1` (~4.29 billion) queries. `VisitedPool` wraps a `Mutex<Vec<VisitedTracker>>`
+`VisitedTracker` stores `marks: Vec<u32>` and a monotonic `generation: u32`. Reset increments
+`generation = generation.wrapping_add(1)` (`O(1)`), and zeroing `marks.fill(0)` happens only
+once every `2^32 - 1` (~4.29 billion) queries. `VisitedPool` wraps a `Mutex<Vec<VisitedTracker>>`
 and hands out an RAII `VisitedGuard` that returns the tracker on drop, eliminating heap allocation
 on steady-state concurrent searches. ACORN-1 acquires two guards per query (`evaluated` and
 `bridged`) so each non-matching bridge's adjacency list is scanned at most once.
@@ -399,17 +406,18 @@ Measured with [`scripts/bench_baselines.py`](../scripts/bench_baselines.py) agai
     C++/OpenMP 4 threads) and serves **1,708 QPS** (`0.550 ms` p50) vs **790 QPS** (`1.223 ms` p50),
     though LocusDB had slightly higher Recall@10 (**0.4155 vs 0.3675**; at `ef=512`, **0.9600 vs
     0.9415**).
-- **Honest weakness (`s = 50%` on 768d):** LocusDB **0.2790** (improved from `0.2080` in v0.2.0,
-  `25.87 ms` p99) vs FAISS 4× **0.3655** (`1.01 ms` p99), explained in Q4.
+- **50% selectivity (`s = 50%` on 768d):** LocusDB **`0.5890`** (`hnsw_oversampled_postfilter`,
+  up from `0.2080 → 0.2790 → 0.5890`) vs FAISS 4× **`0.3655`** — beats FAISS on recall at every
+  tested selectivity, though `39.4 ms` p99 vs `1.89 ms` due to `ef=128` + bitmap union (Q4).
 - **Systems differentiator:** FAISS is an in-memory ANN library (no WAL, no crash recovery, no
   metadata bitmaps, no SQL, no distributed sharding/replication, no BM25/RRF hybrid search, no
   HTTP/gRPC server). LocusDB is a durable, distributed, concurrent database engine.
 
 ### Q19. Why is `locusdb-py` excluded from the root Cargo workspace?
-Because linking a PyO3 `cdylib` extension module requires Python headers and `pythonXY.lib` on
-Windows. Excluding `crates/locusdb-py` from the default Cargo workspace keeps `cargo build`,
-`cargo test`, and `cargo clippy --workspace` working seamlessly on any Rust toolchain without
-requiring a Python linker; `locusdb-py` is built separately via `maturin develop --release`.
+Linking a PyO3 `cdylib` extension module requires Python headers and `pythonXY.lib` on Windows.
+Excluding `crates/locusdb-py` from the default Cargo workspace keeps `cargo build`, `cargo test`,
+and `cargo clippy --workspace` working on a Rust toolchain without a Python linker. Build
+`locusdb-py` separately with `maturin develop --release`.
 
 ### Q20. How would you scale LocusDB from 10k vectors to 100M+ vectors and multi-node deployments?
 1. **Memory / SSD tiering (100M × 768d FP32 = ~307 GB):**
@@ -490,8 +498,8 @@ All numbers below are exact measured values from [`bench_results.json`](../bench
   embeddings (`p99/p50` tail ratio **1.25–2.68** across 128d filtered buckets).
 - Benchmarked head-to-head against `faiss-cpu 1.16.1` on 10k × 768d LLM-scale vectors with exact
   NumPy ground truth: raised filtered Recall@10 from **0.0225–0.3005 to 1.0000–0.9750** at
-  0.5%–10% selectivity while improving 50% selectivity from **0.2080 → 0.2790** (vs `0.3655`)
-  and documenting the bitmap-union root cause.
+  0.5%–10% selectivity and **`0.2080 → 0.2790 → 0.5890`** at 50% selectivity (beating FAISS 4×
+  `0.3655` by +61% relative via a 3-regime planner); shipped an embedded zero-CDN Web Studio (`/studio`).
 - Implemented 768d 1-bit binary quantization with oversampled exact FP32 rescoring, cutting the
   quantized vector slab **32.00×** (`29.30 MB → 0.92 MB`) and reaching **0.8830 Recall@10 at
   300.9 QPS** (`rescore_factor=32`), matching an equal-beam FP32 `ef=320` control (`0.8830`).

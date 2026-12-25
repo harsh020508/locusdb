@@ -1,234 +1,81 @@
-# LocusDB Python Demo
+# Python demo
 
-Interactive demonstration of LocusDB's Python SDK showcasing vector search, hybrid retrieval, and filtered search capabilities.
+This demo runs a small in-memory corpus through the LocusDB Python SDK.
 
-## Quick Start
+![LocusDB Studio](../docs/charts/locusdb_studio.png)
 
-### 1. Build Python Bindings
+## Run it
+
+Build the Python extension from the repository root:
 
 ```bash
-# From repository root
-make py-dev
-
-# Or manually:
-cd crates/locusdb-py
-maturin develop --release
+python -m venv .venv
+# Linux/macOS: source .venv/bin/activate
+# Windows: .venv\Scripts\activate
+pip install maturin numpy
+maturin develop --release -m crates/locusdb-py/Cargo.toml
 ```
 
-### 2. Run Demo
+Run the demo:
 
 ```bash
 python demo/app.py
 ```
 
-## What the Demo Shows
+`make py-dev` also builds the extension.
 
-### 1. **Pure Vector Search**
-- Dense embeddings only
-- Cosine similarity matching
-- Sub-millisecond retrieval
+## What the demo does
 
-```python
-results = collection.search(
-    query_text="graph-based indexing algorithms",
-    top_k=3
-)
-```
+`demo/app.py`:
 
-### 2. **Hybrid Search (Dense + BM25)**
-- Combines neural embeddings with keyword matching
-- Reciprocal Rank Fusion (RRF) for result merging
-- Better quality across diverse query types
+1. Creates a temporary database with `locusdb.open(...)`.
+2. Creates a collection with `dimension=384`, `metric="cosine"`, and `quantization="sq8"`.
+3. Inserts six sample records with `upsert_batch(ids, vectors, texts, metadata)`.
+4. Runs vector search, hybrid search (`fusion="rrf"`), filtered search, and direct vector search.
 
-```python
-results = collection.search(
-    query_text="compression techniques",
-    top_k=3,
-    fusion="rrf"  # Hybrid mode
-)
-```
+The demo generates synthetic vectors. It does not call an embedding model.
 
-### 3. **Filtered Search**
-- Metadata constraints (category, year, citations)
-- LocusDB's ACORN-1 adaptive planner maintains recall
-- No "recall collapse" at high selectivity
-
-```python
-results = collection.search(
-    query_text="vector search",
-    top_k=3,
-    filter={
-        "category": "databases",
-        "year_gte": 2023
-    }
-)
-```
-
-### 4. **Direct Vector Search**
-- Use pre-computed embeddings
-- Bypass text encoding
-- Useful for batch processing pipelines
-
-```python
-results = collection.search(
-    vector=[0.1, 0.2, ...],  # Your embedding
-    top_k=3
-)
-```
-
-## Sample Corpus
-
-The demo uses a mini systems-engineering/arXiv corpus with 6 papers covering:
-- Vector databases
-- Graph algorithms (HNSW)
-- Compression (product quantization)
-- Filtered search
-- Hybrid retrieval
-- Rust-Python interop
-
-## Python SDK API
-
-### Database Operations
+## Python API used by the demo
 
 ```python
 import locusdb
 
-# Open or create database
-db = locusdb.open("my_data", create_if_missing=True)
-
-# Create collection
-collection = db.create_collection(
-    name="documents",
+db = locusdb.open("./data")
+col = db.create_collection(
+    "documents",
     dimension=384,
-    distance="cosine",  # or "euclidean", "dot"
-    schema={
-        "id": "string",
-        "text": "string",
-        "category": "string",
-        "timestamp": "integer",
-    }
-)
-```
-
-### Indexing
-
-```python
-# Upsert single document
-collection.upsert({
-    "id": "doc_001",
-    "text": "LocusDB is a high-performance vector database...",
-    "category": "tech",
-    "timestamp": 1704067200
-})
-
-# Batch upsert
-documents = [...]
-collection.upsert_batch(documents)
-```
-
-### Search
-
-```python
-# Text query (auto-embedding)
-results = collection.search(
-    query_text="machine learning",
-    top_k=10
+    metric="cosine",      # "cosine" | "dot" | "l2"
+    quantization="sq8",   # "fp32" | "sq8" | "binary"
 )
 
-# Vector query
-results = collection.search(
-    vector=embedding_vector,
-    top_k=10
+col.upsert_batch(
+    ids=[1, 2],
+    vectors=[[0.1] * 384, [0.2] * 384],
+    texts=["first document", "second document"],
+    metadata=[{"category": "tech"}, {"category": "db"}],
 )
 
-# Hybrid search
-results = collection.search(
-    query_text="neural networks",
+results = col.search(
+    vector=[0.1] * 384,
+    query_text="vector database",
     top_k=10,
-    fusion="rrf"
-)
-
-# Filtered search
-results = collection.search(
-    query_text="databases",
-    top_k=10,
-    filter={"category": "tech", "timestamp_gte": 1704067200}
+    fusion="rrf",         # "rrf" or "linear"
+    filter={"category": "tech"},
 )
 ```
 
-## Production Configuration
+Notes:
 
-For production deployments, configure:
+- `open(path)` opens or creates a database at `path`. Use `locusdb.open_in_memory()` for a temporary in-memory database.
+- `create_collection` takes `name`, `dimension`, `metric`, and `quantization`.
+- `search` accepts `vector`, `query_text`, or both.
+- Filter keys use equality (`field` or `field_eq`) and suffix operators (`_ne`, `_gt`, `_gte`, `_lt`, `_lte`, `_in`). Use `{"and": [...]} ` or `{"or": [...]}` for nested filters.
 
-### 1. **Embedding Model**
-- Use production-grade models (OpenAI, Cohere, sentence-transformers)
-- Match dimension to your model (384, 768, 1536, etc.)
+## HTTP demo
 
-### 2. **HNSW Parameters**
-- `ef_construction`: 200-400 (build quality, higher = better recall)
-- `M`: 16-32 (graph connectivity, higher = better recall but more memory)
-
-### 3. **Quantization**
-- `SQ8`: Scalar quantization (8-bit) - 4× memory reduction, ~0.98 recall
-- `BQ`: Binary quantization (1-bit) - 32× memory reduction, ~0.89 recall
-
-### 4. **Server Mode**
-- Run `locusdb-server` for HTTP/gRPC APIs
-- Use Docker for containerized deployment
-- Configure health checks and monitoring
-
-## Running the Server
+`demo/client_http_demo.py` is a stdlib-only HTTP client demo. Start the server first:
 
 ```bash
-# Local
-cargo run --release --bin locusdb-server
-
-# Docker
-make docker-build
-make docker-up
-
-# Access
-# HTTP: http://localhost:8080
-# gRPC: localhost:50051
-# Health: http://localhost:8080/health
+cargo run --release -p locusdb-server -- --data-dir ./data --http-port 8080 --grpc-port 50051
+python demo/client_http_demo.py
 ```
-
-## Troubleshooting
-
-### ImportError: cannot import name 'locusdb'
-
-```bash
-# Rebuild Python bindings
-cd crates/locusdb-py
-maturin develop --release
-```
-
-### "Database locked" or concurrency errors
-
-LocusDB uses MVCC for concurrent reads. Ensure only one writer per collection at a time.
-
-### Poor recall on filtered search
-
-- Check filter selectivity (% of documents matching)
-- Verify ACORN-1 planner is enabled (default)
-- Consider increasing HNSW `ef_search` parameter
-
-## Next Steps
-
-- **Customize corpus**: Replace `CORPUS` in `app.py` with your data
-- **Add embedding model**: Integrate your preferred embedding service
-- **Scale up**: Try with 100k+ documents and benchmark
-- **Deploy**: Use Docker Compose for production setup
-- **Monitor**: Check `/metrics` endpoint for performance stats
-
-## Learn More
-
-- [Main README](../README.md) - Architecture overview
-- [Benchmarks](../docs/benchmarks.md) - Performance comparison
-- [API Reference](../docs/api.md) - Full API documentation
-- [Rust Docs](https://docs.rs/locusdb) - Rust API reference
-
----
-
-**LocusDB**: High-performance concurrent vector & hybrid search database  
-Built with Rust • Zero-copy Python bindings • SIMD-optimized • Production-ready

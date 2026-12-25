@@ -1,0 +1,2189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>LocusDB Studio</title>
+<style>
+  /*
+   * Unslop design pass — true neutral obsidian/carbon instrument console.
+   * Built following Damir Sokolovsky's unslop principles (CC BY 4.0):
+   * neutral graphite/carbon ramp, 4px spacing scale, sentence-case type,
+   * tabular figures, hairline split-panes, zero glow, zero purple.
+   */
+  :root {
+    --bg: #09090b;
+    --panel: #111113;
+    --elev: #18181b;
+    --hover: #1e1e22;
+    --active: #232327;
+    --border: #242428;
+    --border-subtle: #1b1b1f;
+    --border-strong: #323238;
+    --text: #ededef;
+    --text-secondary: #a1a1aa;
+    --text-muted: #85858b;
+    --pos: #4cc38a;
+    --warn: #d4a259;
+    --neg: #e5484d;
+    --info: #7ea6d9;
+    --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.5;
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  .num, .mono { font-variant-numeric: tabular-nums; }
+  .mono { font-family: var(--mono); }
+
+  /* Full-width application shell */
+  .shell {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    width: 100%;
+  }
+
+  /* Top header bar — 56px, hairline bottom divider */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    height: 56px;
+    padding: 0 24px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-width: 0;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .brand-title {
+    font-size: 15px;
+    font-weight: 500;
+    color: var(--text);
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+  }
+  .brand-sep {
+    width: 1px;
+    height: 16px;
+    background: var(--border);
+    flex-shrink: 0;
+  }
+
+  .status-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--pos);
+    flex-shrink: 0;
+  }
+  .status-inline.err .status-dot { background: var(--neg); }
+  .status-inline.err { color: var(--neg); }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+
+  .col-meta {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  /* Controls */
+  select, input[type="text"], input[type="number"], textarea {
+    background: var(--elev);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 0 10px;
+    height: 32px;
+    font-family: var(--sans);
+    font-size: 13px;
+    outline: none;
+    transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+  }
+  select:hover, input[type="text"]:hover, input[type="number"]:hover, textarea:hover {
+    border-color: var(--border-strong);
+  }
+  select:focus, input[type="text"]:focus, input[type="number"]:focus, textarea:focus {
+    border-color: #52525b;
+  }
+  select:focus-visible, input:focus-visible, textarea:focus-visible, button:focus-visible {
+    outline: 2px solid #52525b;
+    outline-offset: 1px;
+  }
+  textarea {
+    height: auto;
+    padding: 12px 14px;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.55;
+    resize: vertical;
+    background: var(--bg);
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--elev);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 140ms var(--ease), border-color 140ms var(--ease), transform 120ms var(--ease), color 140ms var(--ease);
+  }
+  .btn:hover { background: var(--hover); border-color: #3f3f46; }
+  .btn:active { transform: scale(0.98); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .btn-primary {
+    background: #fafafa;
+    border-color: #fafafa;
+    color: #09090b;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  }
+  .btn-primary:hover { background: #e4e4e7; border-color: #e4e4e7; }
+
+  .btn-ghost {
+    background: transparent;
+    border-color: var(--border);
+    color: var(--text-secondary);
+  }
+  .btn-ghost:hover { background: var(--elev); color: var(--text); border-color: var(--border-strong); }
+
+  .btn-danger {
+    background: transparent;
+    border-color: rgba(229, 72, 77, 0.35);
+    color: #f08a8d;
+  }
+  .btn-danger:hover { background: rgba(229, 72, 77, 0.1); border-color: rgba(229, 72, 77, 0.55); }
+
+  /* Navigation bar — clean underline tabs, no icons or number badges */
+  .subnav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    height: 44px;
+    padding: 0 24px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .tab-list {
+    display: flex;
+    align-items: stretch;
+    gap: 24px;
+    height: 100%;
+  }
+
+  .tab-btn {
+    position: relative;
+    background: transparent;
+    border: none;
+    padding: 0;
+    height: 100%;
+    color: var(--text-muted);
+    font-family: var(--sans);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: color 140ms var(--ease);
+    white-space: nowrap;
+  }
+  .tab-btn:hover { color: var(--text-secondary); }
+  .tab-btn.active { color: var(--text); }
+  .tab-btn.active::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 1.5px;
+    background: #fafafa;
+  }
+
+  .telemetry-strip {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .telemetry-strip b {
+    color: var(--text-secondary);
+    font-weight: 500;
+  }
+
+  /* Main content area */
+  .main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .panel { display: none; flex: 1; }
+  .panel.active { display: flex; flex-direction: column; }
+
+  /* Workbench — true hairline split-pane filling the viewport */
+  .split-pane {
+    flex: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1.38fr) minmax(420px, 1fr);
+    min-height: calc(100vh - 100px);
+  }
+  .pane-left {
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .pane-right {
+    background: var(--panel);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .pane-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    height: 44px;
+    padding: 0 24px;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .pane-title {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+  }
+  .pane-endpoint {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  .pane-section {
+    padding: 16px 24px;
+    border-bottom: 1px solid var(--border);
+  }
+  .pane-section:last-child { border-bottom: none; }
+  .pane-section-grow {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  /* SQL preset text tabs */
+  .preset-bar {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 12px;
+  }
+  .preset-tab {
+    background: transparent;
+    border: none;
+    padding: 4px 0;
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-muted);
+    cursor: pointer;
+    border-bottom: 1.5px solid transparent;
+    transition: color 140ms var(--ease), border-color 140ms var(--ease);
+    white-space: nowrap;
+  }
+  .preset-tab:hover { color: var(--text-secondary); }
+  .preset-tab.active {
+    color: var(--text);
+    border-bottom-color: var(--text-secondary);
+  }
+
+  .editor-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 12px;
+  }
+  .meta-line {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .meta-line.ok { color: var(--text-secondary); }
+  .meta-line.err { color: var(--neg); }
+
+  .keycap {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--elev);
+    color: var(--text-muted);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 400;
+  }
+
+  /* Flat hairline results table */
+  .table-wrap {
+    width: 100%;
+    overflow-x: auto;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+  th {
+    text-align: left;
+    padding: 10px 12px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-muted);
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  th:first-child, td:first-child { padding-left: 24px; }
+  th:last-child, td:last-child { padding-right: 24px; }
+  th.align-r, td.align-r { text-align: right; }
+
+  td {
+    padding: 12px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    vertical-align: top;
+    color: var(--text);
+  }
+  tbody tr { transition: background-color 120ms var(--ease); }
+  tbody tr:hover { background: var(--elev); }
+  tbody tr:last-child td { border-bottom: none; }
+
+  .text-col {
+    color: #d4d4d8;
+    line-height: 1.45;
+    max-width: 460px;
+  }
+
+  /* Restrained category tags — neutral hairline box with small semantic dot */
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 4px;
+    background: var(--elev);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 400;
+    white-space: nowrap;
+  }
+  .tag-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  /* Score bar (minimal monochrome hairline) */
+  .score-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+  .score-track {
+    width: 56px;
+    height: 2px;
+    background: var(--border);
+    overflow: hidden;
+  }
+  .score-fill {
+    height: 100%;
+    background: var(--text-secondary);
+  }
+
+  /* Right pane: EXPLAIN inspector (flat, unboxed hierarchy) */
+  .field-label {
+    display: block;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-muted);
+    margin-bottom: 6px;
+  }
+  .form-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 76px;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+  .form-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 12px;
+  }
+
+  .plan-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .plan-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+  }
+  .plan-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    flex-shrink: 0;
+  }
+  .plan-dot.exact { background: var(--pos); }
+  .plan-dot.acorn { background: var(--warn); }
+  .plan-dot.oversampled { background: var(--info); }
+  .plan-dot.unfiltered { background: var(--text-secondary); }
+
+  .stat-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 16px;
+  }
+  .stat-label {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    margin-bottom: 4px;
+  }
+  .stat-val {
+    font-family: var(--mono);
+    font-size: 22px;
+    font-weight: 500;
+    line-height: 1.1;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 3-regime selectivity track — the primary visual moment */
+  .regime-track {
+    position: relative;
+    height: 6px;
+    border-radius: 3px;
+    display: flex;
+    gap: 2px;
+    margin-bottom: 6px;
+  }
+  .reg-exact { width: 5%; background: rgba(76, 195, 138, 0.55); border-radius: 3px 0 0 3px; }
+  .reg-acorn { width: 30%; background: rgba(212, 162, 89, 0.5); }
+  .reg-post { width: 65%; background: rgba(126, 166, 217, 0.5); border-radius: 0 3px 3px 0; }
+  .reg-marker {
+    position: absolute;
+    top: -4px;
+    bottom: -4px;
+    width: 2px;
+    background: #fafafa;
+    border-radius: 1px;
+  }
+  .regime-labels {
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-bottom: 10px;
+  }
+  .plan-meta {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  /* Ranked hits list — flat hairline dividers, compact so all 5 fit in 900px */
+  .hits-list {
+    display: flex;
+    flex-direction: column;
+  }
+  .hit-row {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr) auto;
+    gap: 12px;
+    padding: 10px 24px;
+    border-bottom: 1px solid var(--border-subtle);
+    align-items: start;
+    transition: background-color 120ms var(--ease);
+  }
+  .hit-row:hover { background: var(--elev); }
+  .hit-row:last-child { border-bottom: none; }
+  .hit-rank {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    padding-top: 1px;
+  }
+  .hit-text {
+    font-size: 12.5px;
+    color: #e4e4e7;
+    line-height: 1.4;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .hit-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .hit-score {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    padding-top: 1px;
+  }
+
+  /* Vector explorer */
+  .explorer-split {
+    flex: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1.85fr) minmax(340px, 1fr);
+    min-height: calc(100vh - 100px);
+  }
+  .canvas-area {
+    position: relative;
+    flex: 1;
+    min-height: 520px;
+    background: var(--bg);
+  }
+  canvas#pcaCanvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    cursor: crosshair;
+  }
+  .tooltip {
+    position: absolute;
+    pointer-events: none;
+    background: var(--panel);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    padding: 10px 12px;
+    max-width: 280px;
+    font-size: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    display: none;
+    z-index: 10;
+  }
+  .legend-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 10px 24px;
+    border-top: 1px solid var(--border);
+    background: var(--panel);
+    flex-wrap: wrap;
+  }
+  .legend-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+  .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+  .swatch { width: 7px; height: 7px; border-radius: 50%; }
+
+  /* Storage & Cluster pages */
+  .page-pad {
+    padding: 24px;
+    max-width: 1440px;
+    width: 100%;
+    margin: 0 auto;
+  }
+  .kpi-strip {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--panel);
+    overflow: hidden;
+    margin-bottom: 24px;
+  }
+  .kpi-cell {
+    padding: 16px 20px;
+    border-right: 1px solid var(--border);
+  }
+  .kpi-cell:last-child { border-right: none; }
+  .kpi-label {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    margin-bottom: 6px;
+  }
+  .kpi-val {
+    font-family: var(--mono);
+    font-size: 22px;
+    font-weight: 500;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.15;
+  }
+  .kpi-sub {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 4px;
+  }
+
+  .two-panel {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--panel);
+    overflow: hidden;
+  }
+  .sub-panel {
+    display: flex;
+    flex-direction: column;
+  }
+  .sub-panel + .sub-panel {
+    border-left: 1px solid var(--border);
+  }
+  .sub-panel-body { padding: 20px 24px; }
+
+  .progress-track {
+    width: 100%;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--elev);
+    overflow: hidden;
+    margin: 10px 0 12px;
+  }
+  .progress-fill {
+    height: 100%;
+    background: var(--pos);
+    transition: width 220ms var(--ease);
+  }
+  .progress-fill.warn { background: var(--warn); }
+
+  .prom-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 16px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  pre.code-box {
+    margin: 0;
+    padding: 12px 14px;
+    border-radius: 6px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.55;
+    overflow-x: auto;
+    max-height: 240px;
+  }
+
+  .surface-box {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--panel);
+    overflow: hidden;
+  }
+
+  .empty-state {
+    padding: 24px;
+    color: var(--text-muted);
+    font-size: 12.5px;
+  }
+
+  .toast {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    padding: 10px 14px;
+    border-radius: 6px;
+    background: var(--elev);
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 12px;
+    opacity: 0;
+    transform: translateY(6px);
+    transition: opacity 180ms var(--ease), transform 180ms var(--ease);
+    pointer-events: none;
+    z-index: 50;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.ok { border-color: rgba(76, 195, 138, 0.45); }
+  .toast.err { border-color: rgba(229, 72, 77, 0.55); color: #f08a8d; }
+
+  @media (max-width: 1100px) {
+    .split-pane, .explorer-split, .two-panel { grid-template-columns: 1fr; }
+    .pane-left { border-right: none; border-bottom: 1px solid var(--border); }
+    .sub-panel + .sub-panel { border-left: none; border-top: 1px solid var(--border); }
+    .kpi-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .kpi-cell { border-bottom: 1px solid var(--border); }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="#ededef" stroke-width="1.6" stroke-linejoin="round"/>
+          <circle cx="12" cy="12" r="2.2" fill="#ededef"/>
+        </svg>
+        <span class="brand-title">LocusDB Studio</span>
+      </div>
+      <span class="brand-sep" aria-hidden="true"></span>
+      <div id="healthPill" class="status-inline">
+        <span class="status-dot"></span>
+        <span id="healthText">connecting</span>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <span id="collectionChip" class="col-meta">no collection</span>
+      <select id="collectionSelect" aria-label="Active collection" style="min-width: 156px;"></select>
+      <button id="seedBtn" class="btn" title="Creates ai_papers with 48 clustered 32-dim embeddings and metadata">
+        Seed demo corpus
+      </button>
+    </div>
+  </header>
+
+  <!-- Navigation Tabs -->
+  <nav class="subnav" role="tablist">
+    <div class="tab-list">
+      <button class="tab-btn active" data-tab="workbench" role="tab">Workbench</button>
+      <button class="tab-btn" data-tab="explorer" role="tab">Vector explorer</button>
+      <button class="tab-btn" data-tab="storage" role="tab">Storage</button>
+      <button class="tab-btn" data-tab="cluster" role="tab">Cluster</button>
+    </div>
+    <div class="telemetry-strip">
+      <span><b id="stripReqs">—</b> reqs</span>
+      <span><b id="stripSearches">—</b> searches</span>
+      <span><b id="stripLatency">—</b> avg</span>
+    </div>
+  </nav>
+
+  <main class="main">
+    <!-- Tab 1: SQL & Hybrid Workbench -->
+    <section id="panel-workbench" class="panel active">
+      <div class="split-pane">
+        <!-- Left Pane: SQL Editor & Results Table -->
+        <div class="pane-left">
+          <div class="pane-header">
+            <span class="pane-title">SQL query</span>
+            <span class="pane-endpoint">POST /v1/sql</span>
+          </div>
+
+          <div class="pane-section">
+            <div class="preset-bar" id="sqlPresets">
+              <button class="preset-tab" data-preset="show">Show collections</button>
+              <button class="preset-tab active" data-preset="filtered_vec">Filtered vector</button>
+              <button class="preset-tab" data-preset="hybrid_rrf">Hybrid RRF</button>
+              <button class="preset-tab" data-preset="bm25">BM25 full-text</button>
+            </div>
+            <textarea id="sqlInput" rows="4" spellcheck="false" style="width:100%;">SHOW COLLECTIONS</textarea>
+            <div class="editor-footer">
+              <span class="meta-line" id="sqlMeta">Ready</span>
+              <div style="display:flex; align-items:center; gap:10px;">
+                <span class="keycap">Ctrl+Enter</span>
+                <button id="sqlRunBtn" class="btn btn-primary">Run query</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="pane-section-grow" id="sqlResults">
+            <div class="empty-state">Run a query or seed the demo corpus to inspect results.</div>
+          </div>
+        </div>
+
+        <!-- Right Pane: Filtered Search & EXPLAIN Plan Inspector -->
+        <div class="pane-right">
+          <div class="pane-header">
+            <span class="pane-title">Query plan</span>
+            <span class="pane-endpoint">POST /explain · /search</span>
+          </div>
+
+          <div class="pane-section">
+            <div class="form-row">
+              <div>
+                <label class="field-label" for="planFilterSelect">Filter preset</label>
+                <select id="planFilterSelect" style="width:100%;">
+                  <option value="none">Unfiltered (100% live)</option>
+                  <option value="high50" selected>Broad (~50% · databases or ml_systems)</option>
+                  <option value="med25">Medium (~25% · category = 'databases')</option>
+                  <option value="low4">Selective (~4% · databases &amp; featured &amp; 2025+)</option>
+                  <option value="ir_year">Range + category (ir_search &amp; year &gt;= 2022)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="planTopK">Top-k</label>
+                <input id="planTopK" type="number" min="1" max="50" value="5" style="width:100%;" />
+              </div>
+            </div>
+            <div>
+              <label class="field-label" for="planTextQuery">BM25 text query (optional, RRF k=60)</label>
+              <input id="planTextQuery" type="text" placeholder="Filter with keywords" style="width:100%;" />
+            </div>
+            <div class="form-actions">
+              <span class="meta-line" id="queryVecHint">Query: databases centroid</span>
+              <button id="planRunBtn" class="btn">Explain &amp; search</button>
+            </div>
+          </div>
+
+          <div class="pane-section">
+            <div class="plan-head">
+              <span class="plan-indicator">
+                <span id="planDot" class="plan-dot oversampled"></span>
+                <span id="planBadge">unexecuted</span>
+              </span>
+              <span id="planLatency" class="meta-line">— ms</span>
+            </div>
+
+            <div class="stat-row">
+              <div>
+                <div class="stat-label">Selectivity</div>
+                <div class="stat-val" id="planSel">—</div>
+              </div>
+              <div>
+                <div class="stat-label">Matched / live</div>
+                <div class="stat-val" id="planCounts">—</div>
+              </div>
+              <div>
+                <div class="stat-label">Returned hits</div>
+                <div class="stat-val" id="planHitsCount">—</div>
+              </div>
+            </div>
+
+            <div class="regime-track" title="3-regime planner: <5% exact bitmap scan, 5–35% ACORN-1, >=35% oversampled HNSW post-filter">
+              <div class="reg-exact"></div>
+              <div class="reg-acorn"></div>
+              <div class="reg-post"></div>
+              <div id="regimeMarker" class="reg-marker" style="left:50%; display:none;"></div>
+            </div>
+            <div class="regime-labels">
+              <span>0% exact</span>
+              <span>5% ACORN-1</span>
+              <span>35% post-filter</span>
+              <span>100%</span>
+            </div>
+            <div id="planReason" class="plan-meta" style="display:none;"></div>
+          </div>
+
+          <div id="planHits" class="hits-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: 2D Vector Explorer -->
+    <section id="panel-explorer" class="panel">
+      <div class="explorer-split">
+        <div class="pane-left">
+          <div class="pane-header">
+            <span class="pane-title">2D PCA projection</span>
+            <div style="display:flex; align-items:center; gap:12px;">
+              <span class="meta-line" id="pcaStats">0 points</span>
+              <button id="pcaRefreshBtn" class="btn btn-ghost">Reload sample</button>
+              <button id="pcaQueryBtn" class="btn btn-primary">Search selected</button>
+            </div>
+          </div>
+          <div class="canvas-area" id="canvasWrap">
+            <canvas id="pcaCanvas"></canvas>
+            <div id="pcaTooltip" class="tooltip"></div>
+          </div>
+          <div class="legend-bar">
+            <div class="legend-row" id="pcaLegend"></div>
+            <span class="meta-line">Click any point to query top-k neighbors</span>
+          </div>
+        </div>
+
+        <div class="pane-right">
+          <div class="pane-header">
+            <span class="pane-title">Nearest neighbors</span>
+            <span id="explorerPlanBadge" class="meta-line">ready</span>
+          </div>
+          <div class="pane-section">
+            <div class="form-row" style="margin-bottom:0;">
+              <div>
+                <label class="field-label" for="explorerFilter">Category filter</label>
+                <select id="explorerFilter" style="width:100%;">
+                  <option value="">All categories</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="explorerTopK">Top-k</label>
+                <input id="explorerTopK" type="number" min="1" max="20" value="6" style="width:100%;" />
+              </div>
+            </div>
+          </div>
+          <div id="explorerSelectedInfo" class="pane-section">
+            <div class="meta-line">Click a point in the scatter plot to inspect its metadata and neighbors.</div>
+          </div>
+          <div id="explorerNeighbors" class="hits-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: Storage & Compaction -->
+    <section id="panel-storage" class="panel">
+      <div class="page-pad">
+        <div class="kpi-strip" id="storageKpis"></div>
+
+        <div class="two-panel">
+          <div class="sub-panel">
+            <div class="pane-header">
+              <span class="pane-title">Tombstone compaction</span>
+              <div style="display:flex; gap:8px;">
+                <button id="deleteSampleBtn" class="btn btn-danger">Delete sample point</button>
+                <button id="compactBtn" class="btn btn-primary">Compact collection</button>
+              </div>
+            </div>
+            <div class="sub-panel-body">
+              <div style="display:flex; justify-content:space-between; font-size:12.5px;">
+                <span style="color:var(--text-secondary);">Tombstone ratio</span>
+                <span class="mono" id="tombstonePct">0.0%</span>
+              </div>
+              <div class="progress-track">
+                <div id="tombstoneBar" class="progress-fill" style="width:0%;"></div>
+              </div>
+              <div style="font-size:12.5px; color:var(--text-muted); line-height:1.5;">
+                Deletes append tombstones immediately without rewriting slabs. Compaction rebuilds dense slabs and HNSW links to reclaim space.
+              </div>
+              <div id="compactionDetails" style="margin-top:16px;"></div>
+            </div>
+          </div>
+
+          <div class="sub-panel">
+            <div class="pane-header">
+              <span class="pane-title">Prometheus metrics</span>
+              <button id="refreshMetricsBtn" class="btn btn-ghost">Refresh</button>
+            </div>
+            <div class="sub-panel-body">
+              <div class="prom-grid" id="promCards"></div>
+              <pre id="promRaw" class="code-box">Loading /metrics</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 4: Cluster Monitor -->
+    <section id="panel-cluster" class="panel">
+      <div class="page-pad">
+        <div class="surface-box">
+          <div class="pane-header" style="height:52px;">
+            <span class="pane-title">Shard node &amp; replication monitor</span>
+            <div style="display:flex; align-items:center; gap:10px;">
+              <input id="clusterUrl" type="text" value="http://127.0.0.1:8081" style="width:240px; font-family:var(--mono);" placeholder="http://127.0.0.1:8081" />
+              <button id="clusterFetchBtn" class="btn btn-primary">Inspect node</button>
+              <label class="meta-line" style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+                <input id="clusterAutoPoll" type="checkbox" style="height:auto; accent-color:#fafafa;" /> Auto-poll
+              </label>
+            </div>
+          </div>
+          <div class="sub-panel-body">
+            <div class="kpi-strip" id="clusterKpis" style="display:none; grid-template-columns: repeat(4, minmax(0, 1fr));"></div>
+            <div id="clusterCollections"></div>
+            <div id="clusterEmpty">
+              <div style="font-size:13px; color:var(--text-secondary); margin-bottom:12px;">
+                Inspect <span class="mono">/internal/status</span> and <span class="mono">/internal/wal/watermark</span> on any running <span class="mono">locusdb-cluster</span> node to view role, shard ID, LSNs, and replication lag.
+              </div>
+              <pre class="code-box"># Shard 0 primary and streaming replica
+locusdb-cluster node --role primary --shard-id 0 --port 8081 --data-dir ./data/s0-primary
+locusdb-cluster node --role replica --shard-id 0 --port 8082 --primary-url http://127.0.0.1:8081 --data-dir ./data/s0-replica
+
+# Shards 1 and 2 primaries
+locusdb-cluster node --role primary --shard-id 1 --port 8083 --data-dir ./data/s1-primary
+locusdb-cluster node --role primary --shard-id 2 --port 8084 --data-dir ./data/s2-primary
+
+# Scatter-gather coordinator
+locusdb-cluster coordinator --port 8090 --shards http://127.0.0.1:8081+http://127.0.0.1:8082,http://127.0.0.1:8083,http://127.0.0.1:8084</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+(() => {
+  "use strict";
+
+  const CATEGORY_COLORS = {
+    databases: "#7ea6d9",
+    ml_systems: "#4cc38a",
+    ir_search: "#d4a259",
+    distributed: "#c97a7e",
+  };
+  const FALLBACK_COLORS = ["#94a3b8", "#b49a7c", "#74a8a4", "#a3b18a", "#b08996"];
+
+  const state = {
+    collections: [],
+    activeCollection: null,
+    samplePoints: [],
+    pcaPoints: [],
+    pcaQuery: null,
+    pcaNeighborIds: new Set(),
+    selectedPoint: null,
+    clusterTimer: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function esc(val) {
+    return String(val ?? "").replace(/[&<>"']/g, (ch) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[ch]));
+  }
+
+  let toastTimer = null;
+  function showToast(msg, kind = "ok") {
+    const el = $("toast");
+    el.textContent = msg;
+    el.className = `toast show ${kind}`;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.className = "toast"; }, 3000);
+  }
+
+  function unwrapMeta(val) {
+    if (val === null || val === undefined) return null;
+    if (typeof val !== "object") return val;
+    if ("string" in val) return val.string;
+    if ("int64" in val) return val.int64;
+    if ("float64" in val) return val.float64;
+    if ("bool" in val) return val.bool;
+    if ("tags" in val) return val.tags;
+    return val;
+  }
+
+  function getMetaField(meta, key) {
+    if (!meta || !(key in meta)) return undefined;
+    return unwrapMeta(meta[key]);
+  }
+
+  function catColor(cat) {
+    if (cat && CATEGORY_COLORS[cat]) return CATEGORY_COLORS[cat];
+    const s = String(cat ?? "other");
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return FALLBACK_COLORS[h % FALLBACK_COLORS.length];
+  }
+
+  function catTag(cat) {
+    if (cat === undefined || cat === null) return "";
+    return `<span class="tag"><span class="tag-dot" style="background:${catColor(cat)}"></span>${esc(cat)}</span>`;
+  }
+
+  function fmtBytes(b) {
+    if (!Number.isFinite(b) || b <= 0) return "0 B";
+    if (b < 1024) return `${b} B`;
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+    return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function fmtVec(vec) {
+    return `[${vec.map((v) => Number(v.toFixed(3))).join(", ")}]`;
+  }
+
+  async function apiJson(url, opts = {}) {
+    const resp = await fetch(url, {
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+      ...opts,
+    });
+    const text = await resp.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (!resp.ok) {
+      const msg = (data && data.error) ? data.error : `${resp.status} ${resp.statusText}`;
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function() {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function normalize(v) {
+    let sum = 0;
+    for (let i = 0; i < v.length; i++) sum += v[i] * v[i];
+    const n = Math.sqrt(sum) || 1;
+    return v.map((x) => x / n);
+  }
+
+  const DEMO_DIM = 32;
+  const DEMO_TOPICS = {
+    databases: [
+      { year: 2025, citations: 142, featured: true,  text: "Adaptive cost-based query planning for filtered vector search using RoaringBitmap selectivity estimates and HNSW fallbacks" },
+      { year: 2025, citations: 98,  featured: true,  text: "CRC32-framed write-ahead logging with group commit and deterministic snapshot recovery for embedded vector engines" },
+      { year: 2024, citations: 215, featured: false, text: "ACORN-1 predicate-agnostic graph traversal avoids disconnected clusters under selective metadata filters" },
+      { year: 2024, citations: 176, featured: true,  text: "Memory-mapped FP32 slabs combined with zero-copy tombstone compaction cut tail latency under churn" },
+      { year: 2023, citations: 289, featured: false, text: "LSM-tree compaction strategies and write amplification trade-offs for hybrid OLTP and vector workloads" },
+      { year: 2023, citations: 134, featured: false, text: "Oversampled HNSW post-filtering beats two-hop neighbor expansion at moderate and high filter selectivities" },
+      { year: 2022, citations: 320, featured: false, text: "Vectorized execution engines with AVX2 SIMD kernels accelerate inner product and cosine distance scans" },
+      { year: 2022, citations: 184, featured: false, text: "Columnar predicate pushdown over compressed inverted bitmaps enables sub-millisecond analytical filtering" },
+      { year: 2021, citations: 412, featured: false, text: "MVCC snapshot isolation with lock-free read paths for high-concurrency in-memory storage engines" },
+      { year: 2025, citations: 67,  featured: false, text: "SQL dialect extensions for vector distance ordering and hybrid keyword matching in embedded databases" },
+      { year: 2024, citations: 88,  featured: false, text: "Automated index selection balancing exact bitmap scan cost against graph traversal fanout" },
+      { year: 2023, citations: 155, featured: false, text: "Page-aligned mmap arenas eliminate double buffering between OS cache and database vector storage" },
+    ],
+    ml_systems: [
+      { year: 2025, citations: 204, featured: true,  text: "1-bit binary quantization with exact FP32 rescoring achieves 32x RAM savings on 768d LLM embeddings" },
+      { year: 2025, citations: 163, featured: true,  text: "Scalar INT8 quantization preserves Recall@10 parity with FP32 while shrinking resident vector memory by 4x" },
+      { year: 2024, citations: 311, featured: false, text: "KV-cache compression and paged attention scheduling for multi-tenant transformer inference servers" },
+      { year: 2024, citations: 192, featured: false, text: "Matryoshka representation learning produces nested embeddings ideal for coarse-to-fine retrieval pipelines" },
+      { year: 2023, citations: 278, featured: false, text: "Zero-copy Arrow and NumPy buffer sharing eliminates serialization overhead in Python Rust ML extensions" },
+      { year: 2023, citations: 147, featured: false, text: "Hard negative mining boosts dense bi-encoder recall on domain-specific technical documentation corpora" },
+      { year: 2022, citations: 390, featured: false, text: "SIMD popcount Hamming distance kernels accelerate binary embedding reranking on x86 and ARM CPUs" },
+      { year: 2022, citations: 224, featured: false, text: "Dynamic batching and graph-level parallelism improve throughput for real-time embedding indexing" },
+      { year: 2021, citations: 455, featured: false, text: "Product quantization vs scalar quantization trade-offs for billion-scale neural embedding recall" },
+      { year: 2025, citations: 79,  featured: false, text: "Late-interaction cross-encoder reranking combined with fast HNSW candidate generation for RAG systems" },
+      { year: 2024, citations: 121, featured: false, text: "Cache-friendly memory layouts for high-dimensional cosine similarity evaluation under L2 pressure" },
+      { year: 2023, citations: 166, featured: false, text: "Quantization-aware calibration minimizes distance distortion for asymmetric embedding search" },
+    ],
+    ir_search: [
+      { year: 2025, citations: 128, featured: true,  text: "Hybrid retrieval with Reciprocal Rank Fusion (RRF k=60) blends dense semantic similarity and Okapi BM25" },
+      { year: 2025, citations: 94,  featured: false, text: "Filtered full-text search with roaring posting intersections handles rare exact identifiers cleanly" },
+      { year: 2024, citations: 233, featured: true,  text: "Score normalization pitfalls in linear hybrid blending versus rank-based reciprocal rank fusion" },
+      { year: 2024, citations: 158, featured: false, text: "Tokenization and length normalization tuning for code search and technical API documentation" },
+      { year: 2023, citations: 267, featured: false, text: "Evaluating Recall@10 and nDCG across correlated metadata filters and skewed query distributions" },
+      { year: 2023, citations: 141, featured: false, text: "Sparse lexical matching rescues zero-shot dense retrievers on version strings and error codes" },
+      { year: 2022, citations: 344, featured: false, text: "Block-max WAND early termination speeds up multi-term BM25 inverted index scoring" },
+      { year: 2022, citations: 199, featured: false, text: "Multi-stage retrieval funnels combining keyword filters, HNSW quantization, and exact reranking" },
+      { year: 2021, citations: 381, featured: false, text: "Empirical benchmarks comparing exact brute-force scans with HNSW at varying ef_search beams" },
+      { year: 2025, citations: 62,  featured: false, text: "Explainable retrieval pipelines exposing optimizer plan selection and matched candidate counts" },
+      { year: 2024, citations: 109, featured: false, text: "Temporal decay and citation-weighted ranking priors for academic literature search engines" },
+      { year: 2023, citations: 173, featured: false, text: "Query expansion using pseudo-relevance feedback improves long-tail keyword recall" },
+    ],
+    distributed: [
+      { year: 2025, citations: 118, featured: true,  text: "LSN-ordered WAL streaming replication provides read-your-writes consistency with bounded staleness" },
+      { year: 2025, citations: 85,  featured: false, text: "Scatter-gather query coordinators merge top-k hits across sharded HNSW primary and replica nodes" },
+      { year: 2024, citations: 245, featured: true,  text: "Wait-for-LSN barriers avoid stale replica reads immediately after metadata updates and deletes" },
+      { year: 2024, citations: 171, featured: false, text: "Round-robin and prefer-replica read routing policies reduce tail latency on analytical search clusters" },
+      { year: 2023, citations: 298, featured: false, text: "Idempotent log replay ensures crash-safe shard catch-up after transient network partitions" },
+      { year: 2023, citations: 152, featured: false, text: "Consistent hashing and virtual shard placement minimize rebalance churn during horizontal scaling" },
+      { year: 2022, citations: 367, featured: false, text: "Dual HTTP REST and Tonic gRPC transports enable low-latency microservice vector search APIs" },
+      { year: 2022, citations: 206, featured: false, text: "Prometheus lock-free atomic counters track search latency, QPS, and tombstone backlog with zero overhead" },
+      { year: 2021, citations: 429, featured: false, text: "Graceful shutdown draining and WAL checkpointing prevent data loss in containerized deployments" },
+      { year: 2025, citations: 71,  featured: false, text: "Watermark lag observability across shard replicas surfaces backpressure before SLO violations" },
+      { year: 2024, citations: 114, featured: false, text: "Heartbeat health probes and circuit breakers isolate slow shards during scatter-gather fanout" },
+      { year: 2023, citations: 162, featured: false, text: "Compact NDJSON replication streams simplify debugging and deterministic replay testing" },
+    ],
+  };
+
+  function makeCategoryCentroid(catIdx) {
+    const v = new Array(DEMO_DIM).fill(0);
+    const base = catIdx * 6;
+    for (let i = 0; i < 6; i++) v[base + i] = 1.0;
+    v[24 + catIdx] = 0.7;
+    return normalize(v);
+  }
+
+  function makeDemoCorpus() {
+    const rng = mulberry32(42026);
+    const cats = Object.keys(DEMO_TOPICS);
+    const points = [];
+    let id = 1;
+    cats.forEach((cat, ci) => {
+      const centroid = makeCategoryCentroid(ci);
+      DEMO_TOPICS[cat].forEach((doc) => {
+        const vec = centroid.map((c) => c + (rng() - 0.5) * 0.42);
+        points.push({
+          id: id++,
+          vector: normalize(vec).map((x) => Number(x.toFixed(5))),
+          metadata: {
+            category: { string: cat },
+            year: { int64: doc.year },
+            citations: { int64: doc.citations },
+            featured: { bool: doc.featured },
+          },
+          text: doc.text,
+        });
+      });
+    });
+    return points;
+  }
+
+  function defaultQueryVector(dim) {
+    if (dim === DEMO_DIM) return makeCategoryCentroid(0);
+    const v = new Array(dim).fill(0);
+    if (dim > 0) v[0] = 1.0;
+    if (dim > 1) v[1] = 0.15;
+    return normalize(v);
+  }
+
+  function getActiveStats() {
+    return state.collections.find((c) => c.name === state.activeCollection) || null;
+  }
+
+  function getQueryVectorForCollection() {
+    if (state.samplePoints.length > 0) {
+      const dbPt = state.samplePoints.find((p) => getMetaField(p.metadata, "category") === "databases");
+      if (dbPt) return dbPt.vector;
+      return state.samplePoints[0].vector;
+    }
+    const stats = getActiveStats();
+    return defaultQueryVector(stats ? stats.dimension : DEMO_DIM);
+  }
+
+  // Tabs
+  function switchTab(name) {
+    document.querySelectorAll(".tab-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === name);
+    });
+    document.querySelectorAll(".panel").forEach((p) => {
+      p.classList.toggle("active", p.id === `panel-${name}`);
+    });
+    if (name === "explorer") loadSampleAndDraw();
+    if (name === "storage") { renderStorage(); loadMetrics(); }
+  }
+
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+
+  // Health & Collections
+  async function loadHealth() {
+    try {
+      const h = await apiJson("/health");
+      $("healthPill").className = "status-inline";
+      $("healthText").textContent = `${h.status} · v${h.version}`;
+    } catch {
+      $("healthPill").className = "status-inline err";
+      $("healthText").textContent = "offline";
+    }
+  }
+
+  async function loadCollections(preferName = null) {
+    try {
+      const cols = await apiJson("/v1/collections");
+      state.collections = cols || [];
+      const sel = $("collectionSelect");
+      if (state.collections.length === 0) {
+        state.activeCollection = null;
+        sel.innerHTML = `<option value="">No collections</option>`;
+        $("collectionChip").textContent = "empty";
+        renderStorage();
+        return;
+      }
+      if (preferName && state.collections.some((c) => c.name === preferName)) {
+        state.activeCollection = preferName;
+      } else if (!state.activeCollection || !state.collections.some((c) => c.name === state.activeCollection)) {
+        state.activeCollection = state.collections.some((c) => c.name === "ai_papers")
+          ? "ai_papers"
+          : state.collections[0].name;
+      }
+      sel.innerHTML = state.collections
+        .map((c) => `<option value="${esc(c.name)}" ${c.name === state.activeCollection ? "selected" : ""}>${esc(c.name)}</option>`)
+        .join("");
+      updateCollectionChip();
+      renderStorage();
+      applyPreset("filtered_vec", false);
+    } catch (err) {
+      showToast(`Failed to load collections: ${err.message}`, "err");
+    }
+  }
+
+  function updateCollectionChip() {
+    const s = getActiveStats();
+    $("collectionChip").textContent = s
+      ? `${s.live_count} live · ${s.dimension}d · ${s.quantization}`
+      : "empty";
+  }
+
+  $("collectionSelect").addEventListener("change", async (e) => {
+    state.activeCollection = e.target.value || null;
+    state.samplePoints = [];
+    state.pcaQuery = null;
+    state.pcaNeighborIds = new Set();
+    updateCollectionChip();
+    renderStorage();
+    applyPreset("filtered_vec", false);
+    if ($("panel-explorer").classList.contains("active")) await loadSampleAndDraw();
+  });
+
+  // Seed Demo Corpus
+  async function seedDemoCorpus() {
+    const btn = $("seedBtn");
+    btn.disabled = true;
+    const orig = btn.textContent;
+    btn.textContent = "Seeding";
+    try {
+      await loadCollections();
+      if (!state.collections.some((c) => c.name === "ai_papers")) {
+        await apiJson("/v1/collections", {
+          method: "POST",
+          body: JSON.stringify({
+            name: "ai_papers",
+            dimension: DEMO_DIM,
+            metric: "cosine",
+            quantization: "fp32",
+            hnsw: { m: 16, ef_construction: 200, ef_search: 64 },
+            rescore_factor: 4,
+            filter_exact_threshold: 0.05,
+            wal_sync_on_write: false,
+          }),
+        });
+      }
+      const points = makeDemoCorpus();
+      const res = await apiJson("/v1/collections/ai_papers/points/batch", {
+        method: "POST",
+        body: JSON.stringify(points),
+      });
+      state.samplePoints = points;
+      await loadCollections("ai_papers");
+      await loadMetrics();
+      showToast(`Seeded ${res.upserted} records into ai_papers`, "ok");
+      applyPreset("filtered_vec", false);
+      await runSql();
+      await runExplainAndSearch();
+      if ($("panel-explorer").classList.contains("active")) await loadSampleAndDraw();
+    } catch (err) {
+      showToast(`Seed failed: ${err.message}`, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  }
+  $("seedBtn").addEventListener("click", seedDemoCorpus);
+
+  // SQL Workbench
+  function applyPreset(key, markActive = true) {
+    if (markActive) {
+      document.querySelectorAll("#sqlPresets .preset-tab").forEach((c) => {
+        c.classList.toggle("active", c.dataset.preset === key);
+      });
+    }
+    const col = state.activeCollection || "ai_papers";
+    const vecStr = fmtVec(getQueryVectorForCollection());
+    const presets = {
+      show: "SHOW COLLECTIONS",
+      filtered_vec: `SELECT id, category, year, text\nFROM ${col}\nWHERE category = 'databases' AND year >= 2023\nORDER BY vector <=> ${vecStr}\nLIMIT 6`,
+      hybrid_rrf: `SELECT id, category, text\nFROM ${col}\nWHERE text MATCH 'filtered vector search'\nORDER BY vector <=> ${vecStr}\nUSING RRF(k=60)\nLIMIT 6`,
+      bm25: `SELECT id, category, text\nFROM ${col}\nORDER BY BM25('hnsw quantization')\nLIMIT 6`,
+    };
+    if (presets[key]) $("sqlInput").value = presets[key];
+  }
+
+  document.querySelectorAll("#sqlPresets .preset-tab").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      applyPreset(tab.dataset.preset, true);
+      runSql();
+    });
+  });
+
+  $("sqlInput").addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      runSql();
+    }
+  });
+
+  async function runSql() {
+    const query = $("sqlInput").value.trim();
+    if (!query) return;
+    const t0 = performance.now();
+    $("sqlMeta").className = "meta-line";
+    $("sqlMeta").textContent = "Executing";
+    try {
+      const res = await apiJson("/v1/sql", {
+        method: "POST",
+        body: JSON.stringify({ query }),
+      });
+      renderSqlResult(res, performance.now() - t0);
+      loadMetrics();
+    } catch (err) {
+      const ms = performance.now() - t0;
+      $("sqlMeta").className = "meta-line err";
+      $("sqlMeta").textContent = `Error · ${ms.toFixed(1)} ms`;
+      $("sqlResults").innerHTML = `<div class="empty-state" style="color:var(--neg);">${esc(err.message)}</div>`;
+    }
+  }
+  $("sqlRunBtn").addEventListener("click", runSql);
+
+  function renderSqlResult(res, ms) {
+    if (res.type === "rows") {
+      const rows = res.rows || [];
+      const cols = res.columns || (rows[0] ? Object.keys(rows[0].values || {}) : []);
+      $("sqlMeta").className = "meta-line ok";
+      $("sqlMeta").textContent = `${rows.length} rows · ${ms.toFixed(2)} ms`;
+      if (rows.length === 0) {
+        $("sqlResults").innerHTML = `<div class="empty-state">No rows matched this query.</div>`;
+        return;
+      }
+      const scores = rows.map((r) => Number(r.values && r.values.score)).filter((n) => Number.isFinite(n));
+      const maxScore = scores.length ? Math.max(...scores.map(Math.abs), 0.0001) : 1;
+
+      const labels = { id: "ID", category: "Category", year: "Year", citations: "Citations", text: "Abstract", score: "Score" };
+      const rightCols = new Set(["id", "year", "citations", "score"]);
+      const thead = `<tr>${cols.map((c) => `<th class="${rightCols.has(c) ? "align-r" : ""}">${esc(labels[c] || c)}</th>`).join("")}</tr>`;
+      const tbody = rows.map((row) => {
+        const vals = row.values || {};
+        return `<tr>${cols.map((c) => {
+          const v = vals[c];
+          if (c === "category" && v !== undefined && v !== null) {
+            return `<td>${catTag(v)}</td>`;
+          }
+          if (c === "score" && typeof v === "number") {
+            const pct = Math.max(4, Math.min(100, (Math.max(0, v) / maxScore) * 100));
+            return `<td class="align-r mono"><div class="score-wrap"><span>${v.toFixed(4)}</span><div class="score-track"><div class="score-fill" style="width:${pct.toFixed(1)}%"></div></div></div></td>`;
+          }
+          if (c === "id" || c === "year" || c === "citations") {
+            return `<td class="align-r mono" style="color:var(--text-secondary);">${esc(v)}</td>`;
+          }
+          if (c === "text") {
+            return `<td class="text-col">${esc(v)}</td>`;
+          }
+          if (typeof v === "object" && v !== null) {
+            return `<td class="mono" style="font-size:11.5px; color:var(--text-secondary);">${esc(JSON.stringify(v))}</td>`;
+          }
+          return `<td>${esc(v ?? "—")}</td>`;
+        }).join("")}</tr>`;
+      }).join("");
+      $("sqlResults").innerHTML = `<div class="table-wrap"><table><thead>${thead}</thead><tbody>${tbody}</tbody></table></div>`;
+    } else if (res.type === "collections") {
+      const names = res.names || [];
+      $("sqlMeta").className = "meta-line ok";
+      $("sqlMeta").textContent = `${names.length} collections · ${ms.toFixed(2)} ms`;
+      $("sqlResults").innerHTML = names.length
+        ? `<div class="table-wrap"><table><thead><tr><th>Collection</th></tr></thead><tbody>${names.map((n) => `<tr><td class="mono">${esc(n)}</td></tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty-state">No collections yet. Select Seed demo corpus in the header.</div>`;
+    } else {
+      $("sqlMeta").className = "meta-line ok";
+      $("sqlMeta").textContent = `${res.type} · ${ms.toFixed(2)} ms`;
+      $("sqlResults").innerHTML = `<div class="empty-state mono">${esc(JSON.stringify(res))}</div>`;
+      loadCollections();
+    }
+  }
+
+  // Filtered Search & Plan Inspector
+  function buildFilterFromPreset(key) {
+    switch (key) {
+      case "high50":
+        return {
+          or: [
+            { eq: { field: "category", value: { string: "databases" } } },
+            { eq: { field: "category", value: { string: "ml_systems" } } },
+          ],
+        };
+      case "med25":
+        return { eq: { field: "category", value: { string: "databases" } } };
+      case "low4":
+        return {
+          and: [
+            { eq: { field: "category", value: { string: "databases" } } },
+            { eq: { field: "featured", value: { bool: true } } },
+            { gte: { field: "year", value: { int64: 2025 } } },
+          ],
+        };
+      case "ir_year":
+        return {
+          and: [
+            { eq: { field: "category", value: { string: "ir_search" } } },
+            { gte: { field: "year", value: { int64: 2022 } } },
+          ],
+        };
+      default:
+        return null;
+    }
+  }
+
+  function normalizePlan(raw) {
+    if (!raw || typeof raw !== "object") return { name: "unknown", sel: null, matched: null, live: null, reason: "" };
+    const name = String(raw.dense_plan ?? raw.plan ?? "unknown");
+    const selRaw = raw.selectivity;
+    const matched = raw.matched_count ?? null;
+    const live = raw.total_live ?? null;
+    const sel = (typeof selRaw === "number")
+      ? selRaw
+      : (matched !== null && live ? matched / live : null);
+    const parts = [];
+    if (raw.plan) parts.push(`plan=${raw.plan}`);
+    if (raw.dense_plan && raw.dense_plan !== raw.plan) parts.push(`dense=${raw.dense_plan}`);
+    if (raw.ef_search !== undefined) parts.push(`ef_search=${raw.ef_search}`);
+    if (raw.quantization) parts.push(`quant=${raw.quantization}`);
+    return { name, sel, matched, live, reason: parts.join(" · ") };
+  }
+
+  function planDotClass(planName) {
+    const low = String(planName || "").toLowerCase();
+    if (low.includes("exact") || low.includes("bitmap")) return "exact";
+    if (low.includes("acorn")) return "acorn";
+    if (low.includes("oversampled") || low.includes("post")) return "oversampled";
+    return "unfiltered";
+  }
+
+  async function runExplainAndSearch() {
+    const col = state.activeCollection;
+    if (!col) return;
+    const filter = buildFilterFromPreset($("planFilterSelect").value);
+    const topK = Math.max(1, Math.min(50, Number($("planTopK").value) || 5));
+    const text = $("planTextQuery").value.trim() || null;
+    const req = {
+      vector: getQueryVectorForCollection(),
+      text,
+      top_k: topK,
+      filter,
+      fusion: { rrf: { k: 60 } },
+      include_metadata: true,
+      include_text: true,
+    };
+
+    try {
+      const t0 = performance.now();
+      const [planResp, hitsResp] = await Promise.all([
+        apiJson(`/v1/collections/${encodeURIComponent(col)}/explain`, { method: "POST", body: JSON.stringify(req) }),
+        apiJson(`/v1/collections/${encodeURIComponent(col)}/search`, { method: "POST", body: JSON.stringify(req) }),
+      ]);
+      const elapsed = performance.now() - t0;
+      const plan = normalizePlan(planResp);
+
+      $("planDot").className = `plan-dot ${planDotClass(plan.name)}`;
+      $("planBadge").textContent = plan.name;
+      $("planLatency").textContent = `${elapsed.toFixed(2)} ms`;
+      $("planSel").textContent = plan.sel !== null ? `${(plan.sel * 100).toFixed(1)}%` : "—";
+      $("planCounts").textContent = (plan.matched !== null && plan.live !== null)
+        ? `${plan.matched} / ${plan.live}`
+        : (plan.live !== null ? `${plan.live}` : "—");
+      $("planHitsCount").textContent = String((hitsResp || []).length);
+
+      if (plan.sel !== null) {
+        const pct = Math.max(1, Math.min(99, plan.sel * 100));
+        $("regimeMarker").style.display = "block";
+        $("regimeMarker").style.left = `calc(${pct.toFixed(1)}% - 1px)`;
+      } else {
+        $("regimeMarker").style.display = "none";
+      }
+
+      if (plan.reason) {
+        $("planReason").style.display = "block";
+        $("planReason").textContent = plan.reason;
+      } else {
+        $("planReason").style.display = "none";
+      }
+
+      $("planHits").innerHTML = (hitsResp || []).length
+        ? hitsResp.map((h, i) => {
+            const cat = getMetaField(h.metadata, "category");
+            const year = getMetaField(h.metadata, "year");
+            return `
+              <div class="hit-row">
+                <div class="hit-rank">${i + 1}</div>
+                <div>
+                  <div class="hit-text">${esc(h.text || `Point #${h.id}`)}</div>
+                  <div class="hit-meta">
+                    <span>id ${h.id}</span>
+                    ${catTag(cat)}
+                    ${year !== undefined ? `<span>${year}</span>` : ""}
+                  </div>
+                </div>
+                <div class="hit-score">${Number(h.score).toFixed(4)}</div>
+              </div>`;
+          }).join("")
+        : `<div class="empty-state">No hits matched this filter.</div>`;
+
+      loadMetrics();
+    } catch (err) {
+      $("planDot").className = "plan-dot";
+      $("planDot").style.background = "var(--neg)";
+      $("planBadge").textContent = "error";
+      $("planReason").style.display = "block";
+      $("planReason").textContent = err.message;
+    }
+  }
+
+  $("planRunBtn").addEventListener("click", runExplainAndSearch);
+  $("planFilterSelect").addEventListener("change", runExplainAndSearch);
+
+  // 2D PCA Projection (pure JS power iteration)
+  function computePca2D(points) {
+    const n = points.length;
+    if (n === 0) return [];
+    const dim = points[0].vector.length;
+    const mean = new Float64Array(dim);
+    for (let i = 0; i < n; i++) {
+      const v = points[i].vector;
+      for (let d = 0; d < dim; d++) mean[d] += v[d];
+    }
+    for (let d = 0; d < dim; d++) mean[d] /= n;
+
+    const X = new Float64Array(n * dim);
+    for (let i = 0; i < n; i++) {
+      const v = points[i].vector;
+      const off = i * dim;
+      for (let d = 0; d < dim; d++) X[off + d] = v[d] - mean[d];
+    }
+
+    function powerIter(prevVec) {
+      let w = new Float64Array(dim);
+      for (let d = 0; d < dim; d++) w[d] = Math.sin((d + 1) * 1.7 + (prevVec ? 2.3 : 0.4));
+      const tmp = new Float64Array(n);
+      const next = new Float64Array(dim);
+      for (let iter = 0; iter < 28; iter++) {
+        for (let i = 0; i < n; i++) {
+          let s = 0;
+          const off = i * dim;
+          for (let d = 0; d < dim; d++) s += X[off + d] * w[d];
+          tmp[i] = s;
+        }
+        next.fill(0);
+        for (let i = 0; i < n; i++) {
+          const ti = tmp[i];
+          const off = i * dim;
+          for (let d = 0; d < dim; d++) next[d] += X[off + d] * ti;
+        }
+        if (prevVec) {
+          let dot = 0;
+          for (let d = 0; d < dim; d++) dot += next[d] * prevVec[d];
+          for (let d = 0; d < dim; d++) next[d] -= dot * prevVec[d];
+        }
+        let norm = 0;
+        for (let d = 0; d < dim; d++) norm += next[d] * next[d];
+        norm = Math.sqrt(norm) || 1;
+        for (let d = 0; d < dim; d++) w[d] = next[d] / norm;
+      }
+      return w;
+    }
+
+    const pc1 = powerIter(null);
+    const pc2 = powerIter(pc1);
+
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    const coords = points.map((p, i) => {
+      const off = i * dim;
+      let x = 0, y = 0;
+      for (let d = 0; d < dim; d++) {
+        x += X[off + d] * pc1[d];
+        y += X[off + d] * pc2[d];
+      }
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      return { point: p, x, y };
+    });
+
+    const spanX = (maxX - minX) || 1;
+    const spanY = (maxY - minY) || 1;
+    return coords.map((c) => ({
+      point: c.point,
+      nx: (c.x - minX) / spanX,
+      ny: (c.y - minY) / spanY,
+      sx: 0,
+      sy: 0,
+    }));
+  }
+
+  async function loadSampleAndDraw() {
+    const col = state.activeCollection;
+    if (!col) {
+      $("pcaStats").textContent = "no collection";
+      drawPca();
+      return;
+    }
+    try {
+      const pts = await apiJson(`/v1/collections/${encodeURIComponent(col)}/sample?limit=300`);
+      state.samplePoints = Array.isArray(pts) ? pts : [];
+      state.pcaPoints = computePca2D(state.samplePoints);
+      $("pcaStats").textContent = `${state.samplePoints.length} sampled`;
+
+      const cats = Array.from(new Set(state.samplePoints.map((p) => getMetaField(p.metadata, "category") || "uncategorized"))).sort();
+      $("pcaLegend").innerHTML = cats.map((c) =>
+        `<span class="legend-item"><span class="swatch" style="background:${catColor(c)}"></span>${esc(c)}</span>`
+      ).join("");
+      const prevCat = $("explorerFilter").value;
+      $("explorerFilter").innerHTML = `<option value="">All categories</option>` + cats
+        .map((c) => `<option value="${esc(c)}" ${c === prevCat ? "selected" : ""}>${esc(c)}</option>`).join("");
+
+      if (!state.selectedPoint && state.samplePoints.length > 0) {
+        state.selectedPoint = state.samplePoints[0];
+      }
+      drawPca();
+    } catch (err) {
+      $("pcaStats").textContent = err.message;
+    }
+  }
+
+  function drawPca() {
+    const canvas = $("pcaCanvas");
+    const wrap = $("canvasWrap");
+    const rect = wrap.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(rect.width * dpr);
+    canvas.height = Math.round(rect.height * dpr);
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const W = rect.width;
+    const H = rect.height;
+    const pad = 48;
+    ctx.clearRect(0, 0, W, H);
+
+    ctx.strokeStyle = "#1c1c20";
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) {
+      const gx = pad + ((W - pad * 2) * i) / 4;
+      const gy = pad + ((H - pad * 2) * i) / 4;
+      ctx.beginPath(); ctx.moveTo(gx, pad); ctx.lineTo(gx, H - pad); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(pad, gy); ctx.lineTo(W - pad, gy); ctx.stroke();
+    }
+    ctx.fillStyle = "#71717a";
+    ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+    ctx.fillText("PC1", W - pad - 22, H - 20);
+    ctx.fillText("PC2", 18, pad + 4);
+
+    if (state.pcaPoints.length === 0) {
+      ctx.fillStyle = "#71717a";
+      ctx.font = "13px ui-sans-serif, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("Seed a demo corpus to visualize vectors.", W / 2, H / 2);
+      ctx.textAlign = "left";
+      return;
+    }
+
+    for (const item of state.pcaPoints) {
+      item.sx = pad + item.nx * (W - pad * 2);
+      item.sy = pad + (1 - item.ny) * (H - pad * 2);
+    }
+
+    const qItem = state.pcaQuery
+      ? state.pcaPoints.find((p) => p.point.id === state.pcaQuery.id)
+      : null;
+
+    if (qItem) {
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      for (const item of state.pcaPoints) {
+        if (item.point.id !== qItem.point.id && state.pcaNeighborIds.has(item.point.id)) {
+          ctx.strokeStyle = "rgba(237, 237, 239, 0.45)";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(qItem.sx, qItem.sy);
+          ctx.lineTo(item.sx, item.sy);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    const activeFilter = $("explorerFilter").value;
+    for (const item of state.pcaPoints) {
+      const cat = getMetaField(item.point.metadata, "category");
+      const matchesFilter = !activeFilter || cat === activeFilter;
+      const isNeighbor = state.pcaNeighborIds.has(item.point.id);
+      const isQuery = qItem && item.point.id === qItem.point.id;
+
+      ctx.beginPath();
+      const r = isQuery ? 7 : (isNeighbor ? 6 : 4.5);
+      ctx.arc(item.sx, item.sy, r, 0, Math.PI * 2);
+      ctx.globalAlpha = matchesFilter ? (isNeighbor || isQuery ? 1 : 0.82) : 0.14;
+      ctx.fillStyle = isQuery ? "#fafafa" : catColor(cat);
+      ctx.fill();
+
+      if (isNeighbor && !isQuery) {
+        ctx.strokeStyle = "#ededef";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      } else if (isQuery) {
+        ctx.strokeStyle = "#09090b";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+
+      if (isNeighbor && !isQuery) {
+        ctx.fillStyle = "#d4d4d8";
+        ctx.font = "10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.fillText(`#${item.point.id}`, item.sx + 9, item.sy + 3);
+      }
+    }
+  }
+
+  function findNearestCanvasPoint(mx, my) {
+    let best = null;
+    let bestDist = 14;
+    for (const item of state.pcaPoints) {
+      const d = Math.hypot(item.sx - mx, item.sy - my);
+      if (d < bestDist) { bestDist = d; best = item; }
+    }
+    return best;
+  }
+
+  $("pcaCanvas").addEventListener("mousemove", (e) => {
+    const rect = $("pcaCanvas").getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const hit = findNearestCanvasPoint(mx, my);
+    const tip = $("pcaTooltip");
+    if (!hit) { tip.style.display = "none"; return; }
+    const p = hit.point;
+    const cat = getMetaField(p.metadata, "category");
+    const year = getMetaField(p.metadata, "year");
+    const citations = getMetaField(p.metadata, "citations");
+    tip.innerHTML = `
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
+        <span class="mono" style="color:var(--text);">id ${p.id}</span>
+        ${catTag(cat)}
+      </div>
+      <div style="color:var(--text-secondary); margin-bottom:6px; line-height:1.4;">${esc((p.text || "").slice(0, 110))}</div>
+      <div class="mono" style="font-size:11px; color:var(--text-muted);">
+        ${year !== undefined ? `${year} · ` : ""}${citations !== undefined ? `${citations} citations` : ""}
+      </div>`;
+    tip.style.display = "block";
+    tip.style.left = `${Math.min(rect.width - 290, mx + 14)}px`;
+    tip.style.top = `${Math.max(8, my - 10)}px`;
+  });
+
+  $("pcaCanvas").addEventListener("mouseleave", () => { $("pcaTooltip").style.display = "none"; });
+
+  $("pcaCanvas").addEventListener("click", (e) => {
+    const rect = $("pcaCanvas").getBoundingClientRect();
+    const hit = findNearestCanvasPoint(e.clientX - rect.left, e.clientY - rect.top);
+    if (hit) {
+      state.selectedPoint = hit.point;
+      runExplorerSearch(hit.point);
+    }
+  });
+
+  async function runExplorerSearch(pt) {
+    const col = state.activeCollection;
+    if (!col || !pt) return;
+    state.pcaQuery = pt;
+    const cat = $("explorerFilter").value;
+    const filter = cat ? { eq: { field: "category", value: { string: cat } } } : null;
+    const topK = Math.max(1, Math.min(20, Number($("explorerTopK").value) || 6));
+    const req = { vector: pt.vector, top_k: topK, filter, include_metadata: true, include_text: true };
+
+    try {
+      const [planResp, hits] = await Promise.all([
+        apiJson(`/v1/collections/${encodeURIComponent(col)}/explain`, { method: "POST", body: JSON.stringify(req) }),
+        apiJson(`/v1/collections/${encodeURIComponent(col)}/search`, { method: "POST", body: JSON.stringify(req) }),
+      ]);
+      const plan = normalizePlan(planResp);
+      $("explorerPlanBadge").textContent = plan.name;
+      state.pcaNeighborIds = new Set((hits || []).map((h) => h.id));
+
+      $("explorerSelectedInfo").innerHTML = `
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
+          <span class="mono" style="color:var(--text);">Query id ${pt.id}</span>
+          ${catTag(getMetaField(pt.metadata, "category"))}
+        </div>
+        <div style="font-size:12.5px; color:var(--text-secondary); line-height:1.45;">${esc(pt.text || "")}</div>`;
+
+      $("explorerNeighbors").innerHTML = (hits || []).map((h, i) => `
+        <div class="hit-row">
+          <div class="hit-rank">${i + 1}</div>
+          <div>
+            <div class="hit-text">${esc((h.text || `Point #${h.id}`).slice(0, 96))}</div>
+            <div class="hit-meta"><span>id ${h.id}</span>${catTag(getMetaField(h.metadata, "category"))}</div>
+          </div>
+          <div class="hit-score">${Number(h.score).toFixed(4)}</div>
+        </div>`).join("");
+
+      drawPca();
+      loadMetrics();
+    } catch (err) {
+      showToast(`Explorer search failed: ${err.message}`, "err");
+    }
+  }
+
+  $("pcaRefreshBtn").addEventListener("click", loadSampleAndDraw);
+  $("pcaQueryBtn").addEventListener("click", () => runExplorerSearch(state.selectedPoint || state.samplePoints[0]));
+  $("explorerFilter").addEventListener("change", () => {
+    drawPca();
+    if (state.pcaQuery) runExplorerSearch(state.pcaQuery);
+  });
+  window.addEventListener("resize", () => {
+    if ($("panel-explorer").classList.contains("active")) drawPca();
+  });
+
+  // Storage & Compaction
+  function renderStorage() {
+    const s = getActiveStats();
+    if (!s) {
+      $("storageKpis").innerHTML = `<div class="kpi-cell"><div class="kpi-label">Collection</div><div class="kpi-val">—</div><div class="kpi-sub">no collection</div></div>`;
+      $("tombstonePct").textContent = "0.0%";
+      $("tombstoneBar").style.width = "0%";
+      return;
+    }
+    const total = s.total_slots || (s.live_count + s.deleted_count) || 0;
+    const ratio = total > 0 ? (s.deleted_count / total) * 100 : 0;
+    const savings = Number(s.memory_savings_ratio || 1);
+
+    $("storageKpis").innerHTML = `
+      <div class="kpi-cell"><div class="kpi-label">Live points</div><div class="kpi-val">${s.live_count.toLocaleString()}</div><div class="kpi-sub">${total.toLocaleString()} slots</div></div>
+      <div class="kpi-cell"><div class="kpi-label">Tombstones</div><div class="kpi-val" style="color:${s.deleted_count ? "var(--warn)" : "var(--text)"}">${s.deleted_count.toLocaleString()}</div><div class="kpi-sub">lsn ${s.wal_lsn}</div></div>
+      <div class="kpi-cell"><div class="kpi-label">Dimension</div><div class="kpi-val">${s.dimension}d</div><div class="kpi-sub">${esc(s.metric)}</div></div>
+      <div class="kpi-cell"><div class="kpi-label">Quantization</div><div class="kpi-val">${esc(s.quantization.toUpperCase())}</div><div class="kpi-sub">${savings.toFixed(savings >= 10 ? 0 : 1)}x savings</div></div>
+      <div class="kpi-cell"><div class="kpi-label">Vector slab</div><div class="kpi-val">${fmtBytes(s.vector_bytes)}</div><div class="kpi-sub">FP32 raw</div></div>
+      <div class="kpi-cell"><div class="kpi-label">Quantized slab</div><div class="kpi-val">${fmtBytes(s.quantized_bytes)}</div><div class="kpi-sub">index ${fmtBytes(s.index_bytes)}</div></div>`;
+
+    $("tombstonePct").textContent = `${ratio.toFixed(1)}%`;
+    $("tombstoneBar").style.width = `${Math.min(100, ratio).toFixed(1)}%`;
+    $("tombstoneBar").className = `progress-fill ${ratio >= 20 ? "warn" : ""}`;
+  }
+
+  async function deleteSamplePoint() {
+    const col = state.activeCollection;
+    if (!col) return;
+    try {
+      const pts = await apiJson(`/v1/collections/${encodeURIComponent(col)}/sample?limit=5`);
+      if (!pts || pts.length === 0) {
+        showToast("No live points left to delete", "err");
+        return;
+      }
+      const victim = pts[pts.length - 1];
+      await apiJson(`/v1/collections/${encodeURIComponent(col)}/points/${victim.id}`, { method: "DELETE" });
+      showToast(`Deleted point ${victim.id}`, "ok");
+      state.samplePoints = [];
+      await loadCollections(col);
+      await loadMetrics();
+    } catch (err) {
+      showToast(`Delete failed: ${err.message}`, "err");
+    }
+  }
+
+  async function compactCollection() {
+    const col = state.activeCollection;
+    if (!col) return;
+    try {
+      const before = getActiveStats();
+      const res = await apiJson(`/v1/collections/${encodeURIComponent(col)}/compact`, { method: "POST" });
+      const after = res.stats;
+      const reclaimed = before ? Math.max(0, before.deleted_count - after.deleted_count) : 0;
+      $("compactionDetails").innerHTML = `<div class="meta-line">Compacted ${esc(col)} · reclaimed ${reclaimed} tombstones · live ${after.live_count} · lsn ${after.wal_lsn}</div>`;
+      showToast(`Compacted ${col}`, "ok");
+      await loadCollections(col);
+      await loadMetrics();
+    } catch (err) {
+      showToast(`Compact failed: ${err.message}`, "err");
+    }
+  }
+
+  $("deleteSampleBtn").addEventListener("click", deleteSamplePoint);
+  $("compactBtn").addEventListener("click", compactCollection);
+
+  // Prometheus /metrics
+  function parsePrometheus(text) {
+    const map = {};
+    for (const line of text.split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t || t.startsWith("#")) continue;
+      const sp = t.lastIndexOf(" ");
+      if (sp <= 0) continue;
+      const key = t.slice(0, sp);
+      const val = Number(t.slice(sp + 1));
+      if (!key.includes("{") && Number.isFinite(val)) map[key] = val;
+    }
+    return map;
+  }
+
+  async function loadMetrics() {
+    try {
+      const resp = await fetch("/metrics");
+      const raw = await resp.text();
+      const m = parsePrometheus(raw);
+      const reqs = m.locusdb_requests_total ?? 0;
+      const searches = m.locusdb_search_requests_total ?? 0;
+      const upserts = m.locusdb_upsert_requests_total ?? 0;
+      const errors = m.locusdb_errors_total ?? 0;
+      const avgMs = m.locusdb_search_latency_ms_avg ?? 0;
+
+      $("stripReqs").textContent = reqs;
+      $("stripSearches").textContent = searches;
+      $("stripLatency").textContent = `${avgMs.toFixed(2)} ms`;
+
+      $("promCards").innerHTML = `
+        <div><div class="stat-label">Requests</div><div class="stat-val">${reqs}</div></div>
+        <div><div class="stat-label">Searches</div><div class="stat-val">${searches}</div></div>
+        <div><div class="stat-label">Upserts</div><div class="stat-val">${upserts}</div></div>
+        <div><div class="stat-label">Errors</div><div class="stat-val" style="color:${errors ? "var(--neg)" : "var(--text)"}">${errors}</div></div>
+        <div><div class="stat-label">Avg latency</div><div class="stat-val">${avgMs.toFixed(2)} ms</div></div>`;
+      $("promRaw").textContent = raw;
+    } catch (err) {
+      $("promRaw").textContent = `Error loading /metrics: ${err.message}`;
+    }
+  }
+  $("refreshMetricsBtn").addEventListener("click", loadMetrics);
+
+  // Cluster Monitor
+  async function inspectClusterNode() {
+    const base = $("clusterUrl").value.trim().replace(/\/+$/, "");
+    if (!base) return;
+    try {
+      const [status, wm] = await Promise.all([
+        apiJson(`${base}/internal/status`),
+        apiJson(`${base}/internal/wal/watermark`),
+      ]);
+      const applied = wm.current_lsn ?? status.current_lsn ?? 0;
+      const primary = wm.primary_lsn ?? status.primary_lsn ?? applied;
+      const lag = wm.replication_lag ?? status.replication_lag ?? 0;
+      const role = wm.role ?? status.role ?? "unknown";
+      const shardId = wm.shard_id ?? status.shard_id ?? "—";
+      const nodeId = wm.node_id ?? status.node_id ?? "—";
+
+      $("clusterKpis").style.display = "grid";
+      $("clusterKpis").innerHTML = `
+        <div class="kpi-cell"><div class="kpi-label">Node ID</div><div class="kpi-val" style="font-size:15px;">${esc(nodeId)}</div><div class="kpi-sub">${esc(role)}</div></div>
+        <div class="kpi-cell"><div class="kpi-label">Shard</div><div class="kpi-val">${esc(shardId)}</div><div class="kpi-sub">${esc(base)}</div></div>
+        <div class="kpi-cell"><div class="kpi-label">Applied LSN</div><div class="kpi-val">${applied}</div><div class="kpi-sub">primary ${primary}</div></div>
+        <div class="kpi-cell"><div class="kpi-label">Replication lag</div><div class="kpi-val" style="color:${lag === 0 ? "var(--pos)" : "var(--warn)"}">${lag}</div><div class="kpi-sub">${lag === 0 ? "caught up" : "catching up"}</div></div>`;
+
+      const cols = status.collections || [];
+      $("clusterCollections").innerHTML = cols.length
+        ? `<div class="table-wrap" style="border:1px solid var(--border); border-radius:6px;"><table><thead><tr><th>Collection</th><th class="align-r">Dimension</th><th class="align-r">Live</th><th class="align-r">Deleted</th><th class="align-r">WAL LSN</th></tr></thead><tbody>${
+            cols.map((c) => `<tr><td class="mono">${esc(c.name)}</td><td class="align-r mono">${c.dimension}</td><td class="align-r mono">${c.live_count}</td><td class="align-r mono">${c.deleted_count}</td><td class="align-r mono">${c.wal_lsn}</td></tr>`).join("")
+          }</tbody></table></div>`
+        : `<div class="meta-line">Connected to ${esc(nodeId)}. No collections on this shard yet.</div>`;
+      $("clusterEmpty").style.display = "none";
+    } catch (err) {
+      $("clusterKpis").style.display = "none";
+      $("clusterCollections").innerHTML = `<div class="meta-line err" style="margin-bottom:16px;">Could not reach ${esc(base)} (${esc(err.message)})</div>`;
+      $("clusterEmpty").style.display = "block";
+    }
+  }
+
+  $("clusterFetchBtn").addEventListener("click", inspectClusterNode);
+  $("clusterAutoPoll").addEventListener("change", (e) => {
+    clearInterval(state.clusterTimer);
+    if (e.target.checked) {
+      inspectClusterNode();
+      state.clusterTimer = setInterval(inspectClusterNode, 2000);
+    }
+  });
+
+  // Boot
+  async function boot() {
+    await Promise.all([loadHealth(), loadCollections(), loadMetrics()]);
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get("tab");
+    if (tab && ["workbench", "explorer", "storage", "cluster"].includes(tab)) switchTab(tab);
+    if (state.activeCollection) {
+      try {
+        const pts = await apiJson(`/v1/collections/${encodeURIComponent(state.activeCollection)}/sample?limit=300`);
+        state.samplePoints = Array.isArray(pts) ? pts : [];
+        state.pcaPoints = computePca2D(state.samplePoints);
+      } catch { /* sample optional */ }
+      applyPreset("filtered_vec", true);
+      if (params.get("autorun") !== "0") {
+        await runSql();
+        await runExplainAndSearch();
+      }
+      if (tab === "explorer") {
+        drawPca();
+        if (state.samplePoints.length > 0 && params.get("autorun") !== "0") {
+          await runExplorerSearch(state.samplePoints[0]);
+        }
+      }
+    }
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>

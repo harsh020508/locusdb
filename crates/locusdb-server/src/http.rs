@@ -6,12 +6,13 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use locusdb_core::filter::planner::PlanExplanation;
 use locusdb_core::{
     sql, CollectionConfig, CollectionStats, ExternalId, PointRecord, SearchHit, SearchRequest,
 };
@@ -23,12 +24,17 @@ use crate::error::ApiError;
 use crate::AppState;
 
 const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
+const STUDIO_HTML: &str = include_str!("../static/studio.html");
+const DEFAULT_SAMPLE_LIMIT: usize = 250;
+const MAX_SAMPLE_LIMIT: usize = 1000;
 
 /// Builds the Axum [`Router`] with all REST endpoints and observability middleware.
 pub fn build_router(state: AppState) -> Router {
     let metrics_state = Arc::clone(&state.metrics);
 
     Router::new()
+        .route("/", get(root_redirect))
+        .route("/studio", get(studio_html))
         .route("/health", get(health))
         .route("/metrics", get(metrics))
         .route(
@@ -37,12 +43,14 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/v1/collections/:name", delete(drop_collection))
         .route("/v1/collections/:name/stats", get(collection_stats))
+        .route("/v1/collections/:name/sample", get(sample_points))
         .route("/v1/collections/:name/points/batch", post(upsert_batch))
         .route(
             "/v1/collections/:name/points/:id",
             get(get_point).delete(delete_point),
         )
         .route("/v1/collections/:name/search", post(search))
+        .route("/v1/collections/:name/explain", post(explain_search))
         .route("/v1/collections/:name/compact", post(compact))
         .route("/v1/sql", post(sql_query))
         .layer(middleware::from_fn(move |req: Request, next: Next| {
@@ -65,6 +73,18 @@ pub fn build_router(state: AppState) -> Router {
 struct HealthResponse {
     status: &'static str,
     version: &'static str,
+}
+
+async fn root_redirect() -> Redirect {
+    Redirect::temporary("/studio")
+}
+
+async fn studio_html() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        STUDIO_HTML,
+    )
+        .into_response()
 }
 
 async fn health() -> Json<HealthResponse> {
@@ -214,6 +234,43 @@ async fn search(
     state.metrics.record_search_latency(start.elapsed());
     let hits = result?;
     Ok(Json(hits))
+}
+
+async fn explain_search(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Json(request): Json<SearchRequest>,
+) -> Result<Json<PlanExplanation>, ApiError> {
+    let db = Arc::clone(&state.db);
+    let explanation = tokio::task::spawn_blocking(move || {
+        let collection = db.get_collection(&name)?;
+        collection.explain_search(&request)
+    })
+    .await??;
+    Ok(Json(explanation))
+}
+
+#[derive(serde::Deserialize)]
+struct SampleQuery {
+    limit: Option<usize>,
+}
+
+async fn sample_points(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Query(query): Query<SampleQuery>,
+) -> Result<Json<Vec<PointRecord>>, ApiError> {
+    let limit = query
+        .limit
+        .unwrap_or(DEFAULT_SAMPLE_LIMIT)
+        .min(MAX_SAMPLE_LIMIT);
+    let db = Arc::clone(&state.db);
+    let points = tokio::task::spawn_blocking(move || {
+        let collection = db.get_collection(&name)?;
+        Ok::<_, locusdb_core::LocusError>(collection.sample_points(limit))
+    })
+    .await??;
+    Ok(Json(points))
 }
 
 #[derive(Serialize)]

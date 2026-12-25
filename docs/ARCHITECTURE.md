@@ -25,7 +25,7 @@ Design constraints:
 - **Predictable tail latency.** Bounded write batches, no stop-the-world compaction on the read
   path, and allocation-free query hot loops.
 
-Non-goals (v0.2): multi-writer Raft consensus, distributed transactions, SQL `JOIN`/`GROUP BY`, GPU kernels.
+Non-goals (v0.3): multi-writer Raft consensus, distributed transactions, SQL `JOIN`/`GROUP BY`, GPU kernels.
 
 ---
 
@@ -221,28 +221,47 @@ Measured effect (qualitative, reproduced in the harness): pre-filtered traversal
 selectivity visits ~4× fewer nodes than post-filtering but returns near-random neighbours,
 because it is searching a graph that no longer exists.
 
-### 4.3 LocusDB's answer: adaptive strategy selection
+### 4.3 LocusDB's answer: 3-regime cost-based adaptive strategy selection
 
-The planner resolves the filter to a `RoaringBitmap` **first**, then chooses between two
-strategies with genuinely different asymptotics. The crossover is selectivity-based and
-configurable, defaulting to **5%**.
+The planner (`crates/locusdb-core/src/filter/planner.rs`) resolves the filter to a
+`RoaringBitmap` **first**, computes exact selectivity `s = |B| / live_count`, and chooses across
+**three** execution regimes with distinct asymptotics. Both thresholds are configurable,
+defaulting to **5%** and **35%**.
 
 ```text
                        resolve filter -> bitmap B, s = |B| / live_count
-                                        │
-                ┌───────────────────────┴──────────────────────────┐
-                ▼                                                  ▼
-        s < 5%  (sparse)                                    s ≥ 5%  (dense)
-┌───────────────────────────────┐                  ┌───────────────────────────────┐
-│ EXACT SIMD BITMAP SCAN        │                  │ ACORN-1 PREDICATE-AWARE HNSW  │
-│ · exact filter via bitmap     │                  │ · predicate bitmask per hop   │
-│ · Roaring word-major bits     │                  │ · 2-hop neighbour expansion   │
-│ · gather rows from slab       │                  │ · keep rejected nodes as      │
-│ · AVX2/NEON dot/L2, 8–16 lane │                  │   *routing* nodes only        │
-│ · exact top-k, recall = 1.0   │                  │ · exact rescore of survivors  │
-└───────────────────────────────┘                  └───────────────────────────────┘
-        cost ≈ |B| · d · c_simd                          cost ≈ ef · d · c_graph · (1 + β/√s)
+                                            │
+            ┌───────────────────────────────┼───────────────────────────────┐
+            ▼                               ▼                               ▼
+     s < 5% (sparse)               5% ≤ s < 35% (mid)              s ≥ 35% (dense)
+┌───────────────────────┐   ┌───────────────────────────┐   ┌───────────────────────────┐
+│ EXACT SIMD BITMAP SCAN│   │ ACORN-1 FILTERED HNSW     │   │ OVERSAMPLED HNSW POSTFILTER│
+│ · Roaring bitmap iter │   │ · predicate bitmask/hop   │   │ · unfiltered HNSW beam    │
+│ · gather slab rows    │   │ · 2-hop neighbour expand  │   │ · oversample_k = 3*k/s    │
+│ · AVX2/NEON SIMD scan │   │ · non-matches as bridges  │   │ · scaled_ef <= 512        │
+│ · exact top-k, R=1.0  │   │ · exact rescore survivors │   │ · O(1) bitmap post-filter │
+└───────────────────────┘   └───────────────────────────┘   └───────────────────────────┘
+  cost ≈ |B|·d·c_simd         cost ≈ ef·d·c_g·(1+β/√s)        cost ≈ scaled_ef·d·c_graph
 ```
+
+`Collection::explain_search(&SearchRequest) -> Result<PlanExplanation>` exposes the selected
+plan, `dense_plan`, exact `selectivity`, `matched_count`, `total_live`, effective `ef_search`,
+and `quantization` mode without mutating state (served via `POST /v1/collections/:name/explain`).
+
+### 4.4 Embedded Web Studio (`/studio`)
+
+`locusdb-server` embeds a zero-external-CDN, single-file dark-mode web console
+(`crates/locusdb-server/static/studio.html`) directly into the compiled binary via `include_str!`.
+Served at `GET /studio` (`GET /` redirects to `/studio`), it uses:
+- `POST /v1/sql` for the SQL & Hybrid Workbench
+- `POST /v1/collections/:name/explain` + `POST /v1/collections/:name/search` for the live
+  3-regime Plan Inspector
+- `GET /v1/collections/:name/sample?limit=...` (backed by `Collection::sample_points`) for the
+  pure-JS 2D PCA Vector Space Explorer
+- `POST /v1/collections/:name/compact` and `GET /metrics` for Storage/Compaction and Prometheus
+  observability
+- `GET /internal/status` and `GET /internal/wal/watermark` for optional `locusdb-cluster` node
+  inspection
 
 #### Strategy A — exact SIMD bitmap scan (`s < 5%`)
 
@@ -278,7 +297,7 @@ Per hop, for the current node `u`:
    to keep the search connected, at the cost of extra distance computations.
 3. Score the expansion, push passing nodes into the candidate heap.
 4. Rejected nodes are still used for **routing** (they remain in the graph and their edges are
-   followed), they are simply never emitted as results.
+   followed), but they are never emitted as results.
 
 ```text
 naive pre-filter (s=1%)            ACORN-1 2-hop (s=1%)
@@ -550,8 +569,8 @@ FusionStrategy::Linear { alpha }                      alpha ∈ [0, 1]
                 norm = min-max normalization over that branch's returned candidate window
 ```
 
-- **RRF is the default** (`k = 60`, the standard TREC constant): it only needs ranks, has one
-  interpretable constant, and is robust when the branches disagree about scale.
+- **RRF is the default** (`k = 60`, the standard TREC constant): it uses ranks only, has one
+  constant, and does not depend on score scale.
 - **Linear** exists for workloads where score magnitude carries signal. Because `norm` is
   min-max over the returned window, `alpha` is only comparable at a fixed candidate depth.
 - Each branch returns `top_k · rescore_factor` candidates (default 4×) so fusion has enough
@@ -707,7 +726,7 @@ stateless `ClusterCoordinator` instances route reads and writes.
 | Immutable `mmap` snapshots | In-place update / LSM | Zero-copy, crash-safe, readers never block on compaction | Write amplification on checkpoint; file-per-generation disk usage |
 | Exact scan below 5% | Always ACORN | Recall = 1.0, removes a class of bugs, often faster | Latency grows linearly with `|B|` near the threshold |
 | SQ8 + BQ1 tiers | Product quantization | Trivial to implement correctly, no codebook training, fast kernels | PQ has better compression/recall at 8–16 bytes/vector |
-| Rank fusion (RRF default, linear option) | Learned / weighted score fusion | No training data, robust across corpora, one parameter; linear escape hatch when score magnitude matters | RRF ignores score margins; linear min-max is window-dependent |
+| Rank fusion (RRF default, linear option) | Learned / weighted score fusion | No training data, one parameter, no score-scale calibration; linear escape hatch when score magnitude matters | RRF ignores score margins; linear min-max is window-dependent |
 | No async in core | Async engine | Deterministic tests, no runtime in the Python wheel | Adapters must bridge sync/async (`spawn_blocking`) |
 | Group-commit `fsync` per batch | `fsync` per row / async WAL | Durability without per-row syscall cost | Up to one batch of writes lost on power failure if the OS lies about flush |
 
@@ -752,11 +771,10 @@ rescoring of `top_k · rescore_factor` survivors (default 4×) fixes ranking. We
 `ef = k/s` because we are not relying on the unfiltered candidate list to contain the answers.
 
 **Q: Why RRF by default instead of normalizing scores?**
-Min-max or z-score normalization is corpus- and query-dependent and unstable with outliers.
-RRF only needs ranks, has one interpretable constant (`k = 60`), and is robust when the two
-branches disagree about scale. `FusionStrategy::Linear { alpha }` remains available when score
-magnitude carries signal; its min-max normalization is over the returned window, which is why
-it is not the default.
+Min-max or z-score normalization depends on the corpus and query and reacts badly to outliers.
+RRF uses ranks only, has one constant (`k = 60`), and does not depend on score scale.
+`FusionStrategy::Linear { alpha }` remains available when score magnitude carries signal; its
+min-max normalization is over the returned window, which is why it is not the default.
 
 **Q: Where does the Python SDK differ from the server?**
 Only in transport. Both construct the same `locusdb-core` engine; the Python extension holds the

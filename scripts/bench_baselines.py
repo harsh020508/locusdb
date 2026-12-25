@@ -6,8 +6,9 @@ Suites
 A. 768d LLM-embedding quantization sweep (10,000 x 768d clustered, Cosine):
    LocusDB fp32 vs sq8 (4x) vs binary 1-bit (32x) with rescore_factor 16 / 32.
 B. Head-to-head filtered search at 0.5%, 2.0%, 10.0%, 50.0% selectivity:
-   LocusDB AdaptivePlanner (exact SIMD bitmap scan <5%, ACORN-1 >=5%)
-   vs FAISS IndexHNSWFlat + post-filtering (top-k and 4x oversampled).
+   LocusDB 3-regime AdaptivePlanner (exact SIMD bitmap scan <5%, ACORN-1 5-35%,
+   oversampled HNSW post-filter >=35%) vs FAISS IndexHNSWFlat + post-filtering
+   (top-k and 4x oversampled).
 C. Unfiltered HNSW head-to-head (10k x 768d):
    LocusDB FP32 HNSW vs FAISS IndexHNSWFlat (M=16, efConstruction=200, efSearch=64).
 
@@ -661,7 +662,12 @@ def main() -> int:
                 faiss_index, queries, gt_filtered, allowed, oversample=FAISS_OVERSAMPLE
             )
 
-            strategy = "exact_bitmap_scan" if sel < 0.05 else "acorn_1"
+            if sel < 0.05:
+                strategy = "exact_bitmap_scan"
+            elif sel < 0.35:
+                strategy = "acorn_1"
+            else:
+                strategy = "hnsw_oversampled_postfilter"
             row = {
                 "selectivity_target": sel,
                 "selectivity_percent": round(sel * 100, 2),

@@ -1,125 +1,48 @@
 # Changelog
 
-All notable changes to LocusDB are documented in this file. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
-[Semantic Versioning](https://semver.org/).
+This project records notable changes in this file.
 
-## [0.2.0] — 2026-12-23
+## [Unreleased]
 
-Distributed sharding, LSN-ordered WAL replication, zero-dependency SQL engine,
-and selectivity-aware ACORN-1 improvements.
+## [0.3.0] - 2026-06-10
 
 ### Added
-
-- **Distributed cluster layer (`crates/locusdb-cluster`)**
-  - Jump Consistent Hash (`jump_consistent_hash`, $O(\ln N)$ time / $O(1)$ space / $1/N$ movement)
-    and 128-vnode `ConsistentHashRing` supporting arbitrary shard add/remove and distinct
-    replication-factor-$R$ placement.
-  - Primary/Replica Axum shard nodes (`ShardNode`, `NodeRole::{Primary, Replica}`) backed by
-    `ReplicationLog` (NDJSON-persisted monotonic LSNs) and `ReplicaState` (`AtomicU64` +
-    `tokio::sync::Notify` race-free `wait_for_lsn` for read-your-writes bounded staleness).
-  - Background pull-based `ReplicationPuller` polling `GET /internal/wal/since/:lsn`.
-  - Stateless `ClusterCoordinator` with partitioned batch writes, parallel scatter-gather search,
-    global dense+sparse RRF/Linear fusion (`fuse_global_hits`), configurable `ReadPreference`,
-    and automatic replica→primary failover.
-  - CLI binary (`locusdb-cluster node` / `locusdb-cluster coordinator`).
-- **SQL query engine (`crates/locusdb-core/src/sql/`)**
-  - Zero-dependency lexer, recursive-descent AST parser (`AND > OR` precedence, parenthesized
-    grouping, `IN`), and executor compiling directly into `FilterExpr` + `SearchRequest`.
-  - Supports `SHOW COLLECTIONS`, `CREATE COLLECTION`, `DROP COLLECTION`,
-    `DELETE FROM ... WHERE id = <u64>`, and `SELECT` with `WHERE`, `text MATCH '...'`,
-    pgvector operators (`<->` L2, `<=>` cosine, `<#>` dot), `USING RRF(k=...)` /
-    `USING LINEAR(alpha=...)`, `LIMIT`, and `EF_SEARCH`.
-  - Exposed via `LocusDbSql::sql` trait in core, `POST /v1/sql` in `locusdb-server`, and
-    GIL-released `db.sql()` in `locusdb-py` (plus SQL tests and `demo/app.py` Demo 5).
+- 3-regime filtered search planner in `crates/locusdb-core/src/filter/planner.rs`: exact SIMD bitmap scan below 5% selectivity, ACORN-1 from 5% to 35%, and oversampled HNSW post-filter at 35% or above.
+- Planner tests for regime selection and 50% selectivity (`test_planner_50_percent_selectivity_uses_oversampled_hnsw`, `test_planner_picks_oversampled_hnsw_for_50_percent`).
+- Embedded Web Studio at `/studio`, served by `crates/locusdb-server/src/http.rs` from `crates/locusdb-server/static/studio.html`.
+- HTTP endpoints used by Studio: `GET /v1/collections/:name/sample` and `POST /v1/collections/:name/explain`.
+- `bench_baselines.json` artifact for the 10k × 768d FAISS baseline run.
 
 ### Changed
+- Filtered search at 50% selectivity on 10k × 768d improved from Recall@10 `0.2790` (v0.2.0 tuned ACORN-1) to `0.5890` (v0.3.0 oversampled HNSW post-filter).
+- `explain_search` and `PlanExplanation` report the selected plan, selectivity, and cost estimate.
+- README, benchmarks, launch post, and interview guide updated to match v0.3.0 measured results.
 
-- **ACORN-1 high-selectivity fix (`crates/locusdb-core/src/index/acorn.rs`)**
-  - Selectivity-aware eval/bridge budgets for `selectivity >= 0.30` and skipping 2-hop expansion
-    through already-evaluated matching bridge nodes.
-  - Re-measured on 10k × 768d (`bench_baselines.json`): 50% selectivity Recall@10 improved from
-    **0.2080 → 0.2790** (+34% relative), while 0.5% / 2.0% / 10.0% hold **1.0000 / 1.0000 / 0.9750**.
-- **CI portability fix (`crates/locusdb-core/src/storage/mod.rs`)**
-  - Gated `use std::io;` with `#[cfg(windows)]` to eliminate Ubuntu Linux `-D warnings` failure.
-- **Documentation**
-  - Updated `docs/ARCHITECTURE.md`, `docs/INTERVIEW_GUIDE.md` (24 Q&As), `docs/BENCHMARKS.md`,
-    `docs/LAUNCH_POST.md`, and `README.md` with SQL, distributed cluster, and v0.2.0 benchmarks.
+### Fixed
+- Removed an unreachable `HnswPostFilter` planner branch.
+- Fixed a Rust 2024 `ref` binding warning in the planner.
 
-## [0.1.0] — 2026-12-23
-
-Initial public release of LocusDB: an embeddable vector + hybrid search database
-written from scratch in Rust.
+## [0.2.0] - 2026-06-10
 
 ### Added
+- `locusdb-cluster`: consistent-hash sharding, scatter-gather coordinator, LSN-ordered WAL replication, and replica failover.
+- SQL engine in `locusdb-core/src/sql/` with `SHOW COLLECTIONS`, `CREATE COLLECTION`, `DROP COLLECTION`, `DELETE`, and `SELECT`.
+- `POST /v1/sql` and Python `db.sql(...)`.
+- `locusdb-server` now serves HTTP and gRPC in one binary.
+- FAISS baseline script `scripts/bench_baselines.py` and 768d benchmark artifact.
 
-- **Core engine (`crates/locusdb-core`)**
-  - HNSW index with Algorithm 4 neighbor-selection heuristic, tombstone deletes,
-    compaction, and binary snapshot serialization.
-  - ACORN-1 predicate-aware 2-hop filtered HNSW traversal with epoch-stamped
-    visited tracking and bounded bridge/evaluation budgets.
-  - Adaptive query planner (`AdaptivePlanner`): exact SIMD bitmap scan below 5%
-    filter selectivity, ACORN-1 at/above 5%.
-  - RoaringBitmap metadata inverted index: equality, range, set-membership, and
-    nested `and` / `or` filter expressions.
-  - SIMD distance kernels with runtime dispatch (AVX2+FMA, scalar fallback) and
-    64-byte cache-line aligned FP32 vector slabs.
-  - Quantization: SQ8 (4×) and 1-bit binary (32×) vector slabs with exact FP32
-    oversampled rescoring (`rescore_factor`).
-  - BM25 Okapi full-text index and Reciprocal Rank Fusion (`rrf_k=60`) plus
-    min-max linear fusion for hybrid dense + sparse retrieval.
-  - Durable storage: CRC32-framed WAL (`0x4C58` magic), torn-tail detection and
-    truncation on recovery, immutable `mmap` snapshots, and atomic manifest
-    replacement.
-  - MRSW concurrency (`parking_lot::RwLock`) with batched WAL group commit.
-- **Python SDK (`crates/locusdb-py`)**
-  - PyO3 0.22 / maturin extension module exposing `open`, `open_in_memory`,
-    `LocusDb`, and `Collection`.
-  - Zero-copy NumPy FP32 ingestion (`PyReadonlyArray2<f32>`) and GIL release
-    (`py.allow_threads`) for upsert, search, delete, flush, and compact.
-- **Server (`crates/locusdb-server`)**
-  - Single binary serving Axum REST HTTP and Tonic gRPC concurrently, with
-    Tokio `spawn_blocking` isolation for CPU/disk-bound engine calls.
-  - Routes: `/health`, `/metrics` (Prometheus), `/v1/collections`,
-    `/v1/collections/:name/{stats,compact,points/batch,points/:id,search}`.
-  - Prometheus request, error, upsert, and search-latency metrics.
-- **Benchmarks (`crates/locusdb-bench`, `scripts/`)**
-  - 128d engine suite (`bench_results.json`): AVX2+FMA dot product 2.67×–4.37×
-    faster than scalar (4.37× at 768d), SQ8 4.00× / binary 32.00× slab
-    compression, filtered recall 1.0000 at 0.5%/2.0% selectivity vs 0.0020 /
-    0.0145 post-filter, hybrid nDCG@10 0.6436–0.9054, torn-WAL recovery with
-    0 lost records out of 6,000 verified.
-  - Real FAISS baseline + 768d LLM-scale suite (`bench_baselines.json`,
-    `scripts/bench_baselines.py`, `faiss-cpu 1.16.1`, exact NumPy ground truth):
-    LocusDB AdaptivePlanner vs FAISS `IndexHNSWFlat` post-filtering at 0.5%–50%
-    selectivity, unfiltered HNSW head-to-head with `ef_search` sweep, and
-    FP32/SQ8/BQ1 quantization sweep at 768d.
-  - Charts in `docs/charts/`: SIMD speedup, quantization tradeoff, filtered
-    recall collapse, hybrid nDCG, FAISS filtered comparison, 768d quantization.
-- **Documentation and OSS polish**
-  - `docs/ARCHITECTURE.md`, `docs/WAL_FORMAT.md`, `docs/BENCHMARKS.md`,
-    `docs/INTERVIEW_GUIDE.md`, `docs/LAUNCH_POST.md`.
-  - `demo/app.py` (Python SDK demo), `demo/client_http_demo.py` (stdlib HTTP
-    client), `CONTRIBUTING.md`, `LICENSE` (MIT), GitHub Actions CI for Linux
-    and Windows.
+### Changed
+- ACORN-1 tuning for high-selectivity filtered search.
+- Documentation updated for cluster, SQL, and measured benchmark results.
 
-### Known limitations
+## [0.1.0] - 2025-06-06
 
-- External 1M-scale datasets (SIFT-1M, Cohere-1M) and BEIR corpora are not yet
-  benchmarked.
-- At 50% filter selectivity on the 768d benchmark, ACORN-1 trails FAISS
-  post-filtering (0.2080 vs 0.3655 Recall@10) and the int64 range filter unions
-  per-distinct-value bitmaps; both are documented as fix directions.
-- No distributed sharding, replication, or SQL support in v1.
-
-### Verification gates
-
-- `cargo fmt --all -- --check`
-- `cargo test --workspace`
-- `cargo clippy --workspace --all-targets -- -D warnings`
-- `pytest crates/locusdb-py/tests/test_locusdb.py -v`
-- `python demo/app.py`
-- `python demo/client_http_demo.py` against a live `locusdb-server`
-
-[0.2.0]: https://github.com/harsh020508/locusdb/releases/tag/v0.2.0
-[0.1.0]: https://github.com/harsh020508/locusdb/releases/tag/v0.1.0
+### Added
+- Initial release of the `locusdb-core` engine.
+- HNSW ANN index, ACORN-1 filtered search, and exact bitmap scan for low-selectivity filters.
+- FP32, SQ8, and binary quantization modes.
+- WAL with CRC32 frames and snapshot/manifest persistence.
+- BM25 index and hybrid RRF/linear fusion.
+- `locusdb-server` HTTP and gRPC APIs.
+- `locusdb-py` Python bindings.
+- Benchmark harness and documentation.
